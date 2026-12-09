@@ -220,6 +220,8 @@ v5 is a breaking CLI release. Update scripts to the current grammar; renamed fla
 - Set `--tenant` to narrow discovery. `--all-tenants` clears that filter within authorized access. Explicit keys use backend authorization; creation and deployment require one tenant.
 
 Known connection and authentication failures include a bounded cause and a useful next check without DEBUG.
+Authentication startup and process-definition XML failures use the configured ERROR logger, including under `--quiet`.
+Normal and verbose diagnostics omit credentials, request URLs, and response bodies; successful XML remains unchanged on stdout.
 Use `--verbose` for operational detail and `--debug` for redacted HTTP diagnostics.
 
 ## Documentation and project

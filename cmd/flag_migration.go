@@ -66,11 +66,8 @@ func (e *migrationReportingError) Unwrap() []error { return []error{e.cause, e.o
 // executeCommandWithMigrationContext preserves argv and Cobra's selected leaf;
 // ordinary execution still uses Cobra once, without a recovery replay.
 func executeCommandWithMigrationContext(root *cobra.Command, args []string) (*cobra.Command, error) {
-	ctx := root.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	root.SetContext(context.WithValue(ctx, migrationInvocationKey{}, append([]string(nil), args...)))
+	resetLocalCommandContexts(root)
+	setMigrationInvocationContext(root, args)
 	root.SetArgs(args)
 	leaf, err := root.ExecuteC()
 	if err == nil || leaf == nil || len(flagMigrationsForCommand(leaf)) == 0 {
@@ -81,6 +78,22 @@ func executeCommandWithMigrationContext(root *cobra.Command, args []string) (*co
 		return leaf, err
 	}
 	return leaf, prepareMigrationReporting(leaf, args, err)
+}
+
+// setMigrationInvocationContext refreshes parser metadata on retained caller
+// contexts too; Cobra does not replace a leaf's context on repeated execution.
+func setMigrationInvocationContext(cmd *cobra.Command, args []string) {
+	ctx := cmd.Context()
+	if ctx != nil || cmd.Parent() == nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx = context.WithValue(ctx, migrationInvocationKey{}, append([]string(nil), args...))
+		cmd.SetContext(context.WithValue(ctx, migrationPreRunKey{}, false))
+	}
+	for _, child := range cmd.Commands() {
+		setMigrationInvocationContext(child, args)
+	}
 }
 
 // migrationFlagError substitutes static replacement guidance only for a real

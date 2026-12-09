@@ -18,6 +18,7 @@ counts are available only c8.10+. DRAINING blocks new starts while unfinished
 instances remain; active and suspended counts are separate.
 
 Use --watch to refresh until interrupted, or --xml to retrieve the BPMN model.
+XML retrieval failures log a concise reason. Use --debug for redacted HTTP diagnostics.
 Watch requires human output and cannot be combined with --json, --keys-only,
 --xml, --quiet, or --automation.
 

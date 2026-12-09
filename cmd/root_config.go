@@ -315,12 +315,30 @@ func resolveLocalCommandConfig(cmd *cobra.Command, quiet, debug bool) (*viper.Vi
 	return v, bindings, cfg, nil
 }
 
+// localCommandContextBaseKey retains caller context for recovery after failed
+// bootstrap or diagnostic-only migration preparation.
+type localCommandContextBaseKey struct{}
+
+// resetLocalCommandContexts drops failed bootstrap/reporting contexts before
+// another invocation, without changing successful runners' context lifecycle.
+func resetLocalCommandContexts(cmd *cobra.Command) {
+	if ctx := cmd.Context(); ctx != nil {
+		if base, ok := ctx.Value(localCommandContextBaseKey{}).(context.Context); ok {
+			cmd.SetContext(base)
+		}
+	}
+	for _, child := range cmd.Commands() {
+		resetLocalCommandContexts(child)
+	}
+}
+
 // localCommandLogContext installs the configured logger on the effective stderr
 // destination. It performs no validation, logging, stdin reads or remote setup.
 func localCommandLogContext(cmd *cobra.Command, cfg *config.Config, v *viper.Viper, indicator bool) context.Context {
 	activityWriter := logging.NewActivityWriterEnabled(cmd.ErrOrStderr(), indicator)
 	cmd.Root().SetErr(activityWriter)
-	ctx := cfg.ToContextWithLogWriter(cmd.Context(), activityWriter)
+	ctx := context.WithValue(cmd.Context(), localCommandContextBaseKey{}, cmd.Context())
+	ctx = cfg.ToContextWithLogWriter(ctx, activityWriter)
 	ctx = logging.ToActivityContext(ctx, activityWriter)
 	return (configSourceDescription{loadedPath: v.ConfigFileUsed()}).ToContext(ctx)
 }

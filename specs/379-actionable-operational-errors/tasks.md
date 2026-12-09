@@ -32,7 +32,7 @@ The #381 bounded formatter and existing service-owned execution/results are avai
 **Goal**: Eager authentication bootstrap and XML retrieval use safe explanations through the selected command's configured logger.
 **Independent test**: Controlled cookie startup/XML failures retain original exit behavior and safe ERROR routing/redaction across matrix D; successful XML and local-validation/migration controls remain intact.
 
-- [ ] T001 [US1] Make bootstrap and XML failure reporting safe in `cmd/root.go`, `cmd/bootstrap_errors.go`, and `cmd/get_processdefinition.go`, with regression coverage in `cmd/bootstrap_errors_test.go`, `cmd/get_processdefinition_error_envelope_test.go`, and `cmd/root_api_diagnostics_test.go`; include affected source help, `README.md`, `docs/configuration.md`, generated docs, formatting, and targeted validation in this unit.
+- [x] T001 [US1] Make bootstrap and XML failure reporting safe in `cmd/root.go`, `cmd/bootstrap_errors.go`, and `cmd/get_processdefinition.go`, with regression coverage in `cmd/bootstrap_errors_test.go`, `cmd/get_processdefinition_error_envelope_test.go`, and `cmd/root_api_diagnostics_test.go`; include affected source help, `README.md`, `docs/configuration.md`, generated docs, formatting, and targeted validation in this unit.
 
   First extend the existing execution fixtures with `TestOperationalErrorBootstrap` and `TestOperationalErrorXML` (proposed names). A genuine eager cookie-login transport failure with encoded credential-bearing URL evidence is required; a deferred OAuth refusal alone is insufficient. Reuse existing fakes and capture helpers.
 

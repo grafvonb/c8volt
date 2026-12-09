@@ -46,13 +46,18 @@ func bootstrapLocalPrecondition(err error) error {
 	return ferrors.WrapClass(ferrors.ErrLocalPrecondition, err)
 }
 
-// handleBootstrapError routes prepared migration failures through the existing
-// command renderer once; unrelated bootstrap failures retain their fallback.
+// handleBootstrapError preserves typed remote evidence for machine output while
+// bounding authentication diagnostics. Local validation and fallback stay intact.
 func handleBootstrapError(cmd *cobra.Command, err error) {
 	log, noErrCodes := bootstrapFailureContext(cmd)
 	var migration *migrationReportingError
 	if errors.As(err, &migration) {
 		handleCommandErrorWithMode(cmd, log, migration.noErrCodes, migration.cause, migration.mode)
+		return
+	}
+	if _, _, _, authentication := httpc.FailureDetails(err); authentication {
+		handleCommandError(cmd, log, noErrCodes, normalizeBootstrapError(err),
+			"initialize authenticator: "+boundedCommandFailureReason(err))
 		return
 	}
 	ferrors.HandleAndExit(log, noErrCodes, normalizeBootstrapError(err))

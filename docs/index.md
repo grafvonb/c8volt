@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-10-gf0b163b7-dirty`, commit `f0b163b7`, built `2026-11-18T17:39:32Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-16-gdb3e34c1-dirty`, commit `db3e34c1`, built `2026-12-09T16:40:45Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -226,6 +226,8 @@ v5 is a breaking CLI release. Update scripts to the current grammar; renamed fla
 - Set `--tenant` to narrow discovery. `--all-tenants` clears that filter within authorized access. Explicit keys use backend authorization; creation and deployment require one tenant.
 
 Known connection and authentication failures include a bounded cause and a useful next check without DEBUG.
+Authentication startup and process-definition XML failures use the configured ERROR logger, including under `--quiet`.
+Normal and verbose diagnostics omit credentials, request URLs, and response bodies; successful XML remains unchanged on stdout.
 Use `--verbose` for operational detail and `--debug` for redacted HTTP diagnostics.
 
 ## Documentation and project

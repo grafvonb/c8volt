@@ -5,18 +5,24 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/grafvonb/c8volt/testx"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -536,3 +542,217 @@ func writeAPIDiagnosticsCommandConfig(t *testing.T, baseURL, authMode string) st
 }
 
 const apiDiagnosticsProcessDefinitionFixture = `{"processDefinitionKey":"2251799813685255","processDefinitionId":"invoice","name":"invoice","version":3,"tenantId":"tenant","versionTag":"stable"}`
+
+const operationalErrorHelper = "TestOperationalErrorInvocationHelper"
+const operationalUsername = "operator+private@example.invalid"
+const operationalPassword = "private pass&word/379"
+const operationalXML = "<definitions>\n  <process id=\"fixture\"/>\n</definitions>\n"
+
+// runOperationalErrorMatrix checks real command failures with complete logger
+// records, independent destinations, encoded secrets, DEBUG and exit suppression.
+func runOperationalErrorMatrix(t *testing.T, bootstrap bool) {
+	t.Helper()
+	isolateRequestRateEnvironment(t)
+	for _, format := range []string{"plain", "json"} {
+		for _, route := range []string{"process", "configured", "inherited", "logger"} {
+			for _, mode := range []string{"normal", "verbose", "quiet", "warn", "error", "debug-flag", "debug-config", "quiet-debug", "no-error-codes"} {
+				t.Run(format+"/"+route+"/"+mode, func(t *testing.T) {
+					args := []string{"get", "pd", "--key", "8675309"}
+					scenario, message, wantExit := "xml", "get process definition xml: gateway HTTP 400: request rejected; check the selected profile and service configuration", 2
+					if bootstrap {
+						scenario, message, wantExit = "cookie", "initialize authenticator: authentication service connection refused; check the configured host and port and that the service is running", 1
+					} else {
+						args = append(args, "--xml")
+					}
+					level := "info"
+					switch mode {
+					case "verbose", "quiet":
+						args = append(args, "--"+mode)
+					case "warn", "error":
+						level = mode
+					case "debug-flag":
+						args = append(args, "--debug")
+					case "debug-config":
+						level = "debug"
+					case "quiet-debug":
+						args = append(args, "--debug", "--quiet")
+					case "no-error-codes":
+						wantExit = 0
+					}
+					stdout, stderr, diagnostics, counts := runOperationalErrorInvocation(t, scenario, format, level, route, mode == "no-error-codes", args, wantExit)
+					require.Empty(t, stdout)
+					require.Empty(t, stderr)
+					require.Equal(t, "1 0", counts, "one intended request, no gateway/probe or unexpected request")
+					requireProcessDefinitionErrorDiagnostic(t, diagnostics, format, message)
+					for _, secret := range []string{operationalUsername, operationalPassword, url.QueryEscape(operationalUsername), url.QueryEscape(operationalPassword), url.PathEscape(operationalPassword), "xml-token-private"} {
+						require.NotContains(t, stdout+stderr+diagnostics, secret)
+					}
+					debug := strings.HasPrefix(mode, "debug-")
+					if debug {
+						require.Contains(t, diagnostics, "api #1")
+						require.Contains(t, diagnostics, "DEBUG")
+						if bootstrap {
+							require.Contains(t, diagnostics, "POST /api/login")
+							require.NotContains(t, diagnostics, "password=")
+							require.NotContains(t, diagnostics, "username=")
+						} else {
+							require.Contains(t, diagnostics, "GET /v2/process-definitions/8675309/xml")
+							require.NotContains(t, diagnostics, "access_token")
+						}
+					} else {
+						for _, raw := range []string{"api #", "GET", "POST", "operational-auth.invalid", "operational-gateway.invalid", "xml-body-private", "backend-key-private", "username=", "password="} {
+							require.NotContains(t, stdout+stderr+diagnostics, raw)
+						}
+					}
+					if mode == "quiet" || mode == "quiet-debug" || mode == "warn" || mode == "error" {
+						require.NotContains(t, diagnostics, "INFO")
+						require.NotContains(t, diagnostics, "DEBUG")
+					}
+				})
+			}
+		}
+	}
+}
+
+// runOperationalErrorInvocation owns configuration and all process outputs; a
+// child-only transport rejects every target outside the declared fixture.
+func runOperationalErrorInvocation(t *testing.T, scenario, format, level, route string, suppress bool, args []string, wantExit int) (string, string, string, string) {
+	t.Helper()
+	auth := "mode: none"
+	if scenario == "local" {
+		auth = "mode: oauth2, oauth2: {token_url: \"http://operational-auth.invalid/oauth\", client_id: fixture}"
+	}
+	if strings.HasPrefix(scenario, "cookie") {
+		auth = fmt.Sprintf("mode: cookie, cookie: {base_url: \"http://operational-auth.invalid\", username: %q, password: %q}", operationalUsername, operationalPassword)
+	}
+	cfg := writeRawTestConfig(t, fmt.Sprintf("app: {camunda_version: \"8.10\", no_version_check: true, no_err_codes: %t}\nauth: {%s}\napis: {camunda_api: {base_url: \"http://operational-gateway.invalid\"}}\nlog: {level: %s, format: %s}\n", suppress, auth, level, format))
+	capture, counts := filepath.Join(t.TempDir(), "diagnostics"), filepath.Join(t.TempDir(), "counts")
+	stdout, stderr := runCommandErrorEnvelopeSubprocess(t, operationalErrorHelper, "", map[string]string{
+		"C8VOLT_TEST_CONFIG":               cfg,
+		"C8VOLT_TEST_COMMAND_ARGS":         marshalRootArgsForEnv(t, args),
+		"C8VOLT_TEST_OPERATIONAL_SCENARIO": scenario,
+		"C8VOLT_TEST_OPERATIONAL_ROUTE":    route,
+		"C8VOLT_TEST_OPERATIONAL_LOG":      capture,
+		"C8VOLT_TEST_OPERATIONAL_COUNTS":   counts,
+	}, "", wantExit)
+	diagnostics := stderr
+	if route != "process" {
+		data, err := os.ReadFile(capture)
+		require.NoError(t, err)
+		diagnostics = string(data)
+	} else {
+		stderr = ""
+	}
+	data, err := os.ReadFile(counts)
+	require.NoError(t, err)
+	return stdout, stderr, diagnostics, string(data)
+}
+
+// operationalErrorTransport returns authentic HTTP/client failures without ever
+// delegating to a network, persisting exact dispatch counts before os.Exit.
+type operationalErrorTransport struct {
+	scenario, countsPath string
+	intended, unexpected int
+}
+
+// RoundTrip validates the cookie credential query or exact XML path before
+// returning seeded failures, retaining real net/http URL wrapping and diagnostics.
+func (f *operationalErrorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	cookie := strings.HasPrefix(f.scenario, "cookie")
+	expected := req.Method == http.MethodGet && req.URL.String() == "http://operational-gateway.invalid/v2/process-definitions/8675309/xml"
+	if cookie {
+		expected = req.Method == http.MethodPost && req.URL.Host == "operational-auth.invalid" && req.URL.Path == "/api/login" && req.URL.Query().Get("username") == operationalUsername && req.URL.Query().Get("password") == operationalPassword
+	}
+	if expected {
+		f.intended++
+	} else {
+		f.unexpected++
+	}
+	if err := os.WriteFile(f.countsPath, []byte(fmt.Sprintf("%d %d", f.intended, f.unexpected)), 0600); err != nil {
+		return nil, err
+	}
+	if !expected {
+		return nil, errors.New("unexpected fixture target")
+	}
+	switch {
+	case strings.HasSuffix(f.scenario, "-cancel"):
+		return nil, context.Canceled
+	case strings.HasSuffix(f.scenario, "-unknown"):
+		return nil, errors.New("POST https://unknown-private.invalid body-private 8675309")
+	case f.scenario == "cookie":
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	}
+	status, body, contentType := http.StatusBadRequest, `{"message":"xml-body-private POST https://body-private.invalid/backend-key-private","access_token":"xml-token-private"}`, "application/json"
+	if f.scenario == "cookie-status" {
+		status = http.StatusUnauthorized
+	}
+	if f.scenario == "xml-repeated" {
+		status = http.StatusServiceUnavailable
+	}
+	if strings.HasSuffix(f.scenario, "-success") || f.scenario == "xml-writer" {
+		status, body, contentType = http.StatusOK, operationalXML, "application/xml"
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}, "Retry-After": {"0"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
+// TestOperationalErrorInvocationHelper exercises ordinary Execute, inherited or
+// leaf stderr, and a distinct command-context logger sink through the same tree.
+func TestOperationalErrorInvocationHelper(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	require.Equal(t, operationalErrorHelper, os.Getenv(testx.CmdSubprocessNameEnv))
+	scenario := os.Getenv("C8VOLT_TEST_OPERATIONAL_SCENARIO")
+	countsPath := os.Getenv("C8VOLT_TEST_OPERATIONAL_COUNTS")
+	require.NoError(t, os.WriteFile(countsPath, []byte("0 0"), 0600))
+	http.DefaultTransport = &operationalErrorTransport{scenario: scenario, countsPath: countsPath}
+	var args []string
+	require.NoError(t, json.Unmarshal([]byte(os.Getenv("C8VOLT_TEST_COMMAND_ARGS")), &args))
+	args = append([]string{"--config", os.Getenv("C8VOLT_TEST_CONFIG")}, args...)
+	root := Root()
+	if strings.HasSuffix(scenario, "-rate") {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		root.SetContext(ctx)
+		args = append(args, "--request-rate", "1")
+	}
+	route := os.Getenv("C8VOLT_TEST_OPERATIONAL_ROUTE")
+	if route == "process" {
+		os.Args = append([]string{"c8volt"}, args...)
+		Execute()
+		os.Exit(0)
+	}
+	destination, err := os.Create(os.Getenv("C8VOLT_TEST_OPERATIONAL_LOG"))
+	require.NoError(t, err)
+	root.SetOut(os.Stdout)
+	if scenario == "xml-writer" {
+		root.SetOut(completionFailWriter{})
+	}
+	root.SetErr(os.Stderr)
+	switch route {
+	case "configured":
+		getProcessDefinitionCmd.SetErr(destination)
+		// Use the ordinary entry point too: root stderr setup must not discard leaf context.
+		os.Args = append([]string{"c8volt"}, args...)
+		Execute()
+		os.Exit(0)
+	case "inherited":
+		root.SetErr(destination)
+	case "logger":
+		root.SetErr(destination)
+		preRun := root.PersistentPreRunE
+		root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+			err := preRun(cmd, args)
+			// Once configured, the logger keeps its own destination. A direct
+			// command stderr write would now bypass it and fail the assertions.
+			root.SetErr(os.Stderr)
+			cmd.SetErr(os.Stderr)
+			return err
+		}
+	}
+	leaf, err := executeCommandWithMigrationContext(root, args)
+	if err != nil {
+		handleBootstrapError(leaf, err)
+	}
+	os.Exit(0)
+}

@@ -79,4 +79,6 @@ Query results, JSON, and keys use stdout. Human mutation summaries and diagnosti
 
 Known connection and authentication failures explain the cause and suggest a next check without DEBUG. For example, an authentication service connection refusal directs you to check its configured host, port, and availability. Unknown failures retain their existing error class; machine error details and exit codes are unchanged.
 
+Authentication startup (including cookie login) and process-definition XML retrieval failures use the selected command's configured logger and format at ERROR level, even under `--quiet` or WARN/ERROR logging. Normal and verbose diagnostics exclude credentials, full request URLs, and response bodies. Cookie credentials are also omitted from DEBUG HTTP records. Local configuration failures retain their validation details. Authentication bootstrap failures on commands supporting the shared JSON contract return one failed envelope with the original error evidence and exit policy; XML retains its existing JSON/keys-only restrictions.
+
 Use `--verbose` for per-resource outcomes. `--debug` or `log.level: debug` enables redacted HTTP diagnostics independently of verbose. Configure logging with `log.level` and `log.format`; formats are `plain-time`, `plain`, `text`, and `json`.
