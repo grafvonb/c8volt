@@ -135,7 +135,7 @@ func prepareMigrationReporting(cmd *cobra.Command, args []string, original error
 		mode = RenderModeKeysOnly
 	}
 	noErrCodes := boolFlag(reporting, "no-err-codes")
-	v, _, cfg, err := resolveLocalCommandConfig(reporting, boolFlag(reporting, "quiet"), boolFlag(reporting, "debug"))
+	v, _, cfg, err := resolveCommandConfig(reporting, boolFlag(reporting, "quiet"), boolFlag(reporting, "debug"), isLocalEmbedCommand(cmd))
 	if err == nil {
 		err = cfg.Log.Validate()
 	}

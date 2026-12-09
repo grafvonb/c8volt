@@ -82,3 +82,41 @@ Started: 2026-12-09 17:21:26
 - Broader validation covers shared view/error consumers and nearby mutation dispatch compatibility: `env GOFLAGS= GOWORK=off GORACE=atexit_sleep_ms=0 go test ./cmd -race -run 'Test.*(Resolve|UpdateProcessInstance|UpdateUserTask|UserTaskVariable|ProcessInstanceVariable|OperationalError(Incident|ProcessVariables|UserTaskVariables|Mutation)|MutationFailure|BusinessID.*Variable|CommandContract|CommandCapability.*(Resolve|Update))' -count=1 -timeout=10m -json` passed 2,463 tests/subtests (77.457s), with zero failures/race reports. Reused the temporary pinned-Go GOROOT overlay from iteration 1 and cleared inherited application/helper/build overrides. No live services, integration targets or full-suite rerun were used; T003 owns integrated root/config validation. Real-engine behavior remains unverified.
 - `env GOFLAGS= GOWORK=off make docs-content` regenerated the three affected CLI references and index; generated diffs reviewed. Touched Go files are gofmt-clean and `git diff --check` passed. Added declarations are pure area/shared formatting and one post-render error helper, with no lifecycle, public schema, generated-client, service, dependency or flag change. All new direct writes are selected-format keys or isolated test fixtures; production diagnostics use the supplied command-context logger.
 ---
+
+---
+## Iteration 3 - 2026-12-09 18:32
+**Work Unit**: US3 / T003 — complete local embedded-resource resolution and both consumers, documentation, and integrated isolated regression.
+**Tasks Completed**:
+- [x] T003: Make embed list/export fully local with scoped configuration, preserve selection/output/bytes and local failures, and retain full remote-command validation.
+**Tasks Remaining in Work Unit**: 0; all feature tasks complete.
+**Commit**: This work-unit commit
+**Files Changed**:
+- README.md
+- cmd/bootstrap_errors_test.go
+- cmd/cmd_checks.go
+- cmd/completion_test.go
+- cmd/embed_export.go
+- cmd/embed_list.go
+- cmd/embed_local_test.go
+- cmd/embed_test.go
+- cmd/flag_migration.go
+- cmd/root_config.go
+- config/local.go
+- config/local_test.go
+- docs/cli/c8volt_embed_export.md
+- docs/cli/c8volt_embed_list.md
+- docs/configuration.md
+- docs/index.md
+- specs/379-actionable-operational-errors/progress.md
+- specs/379-actionable-operational-errors/ralph-memory.md
+- specs/379-actionable-operational-errors/tasks.md
+**Learnings**:
+- Reproduced remote decoding/bootstrap failures before implementation: malformed numeric/auth fields in base/selected/inactive profiles and environment blocked local operations; exact bootstrap bypass assertions also failed. The scoped typed projection now excludes those fields before decoding and shares the existing binding/profile/key/normalization primitives. Full resolver behavior and configuration sources remain unchanged.
+- Listing already consumed local context; export now uses config/logger context instead of constructing a facade. Canonical leaf checks include resolved aliases but exclude embed deploy and same-named unrelated leaves. Migration reporting's parentless temporary command needed the original leaf scope passed explicitly; regression tests retain configured logging, selected-profile exit suppression, and one JSON error envelope with EOF.
+- Local command subprocesses reject every HTTP attempt and persist zero-request evidence across exits. Prepared-context assertions prove no HTTP/auth service installation; missing HTTP context also makes a reintroduced NewCli fail the successful export checks. Covered unavailable cookie/OAuth, missing/invalid remote settings, malformed remote values in every source, local parse/profile/log/version/flag errors, profile/env/flag precedence, default 8.9, both version-family consumers, names/globs/deduplication/cross-version selection, exact exported bytes, destination and overwrite/force behavior, repeated invocations, and remote-command controls.
+- Command tests capture stdout/stderr/logger separately and require complete INFO/ERROR records across process/configured/inherited/distinct logger destinations in plain/plain-time/JSON formats. They exercise normal/verbose/quiet/WARN/ERROR, both DEBUG activation paths and quiet precedence, exact summaries/errors, and unchanged list JSON payload/EOF. Trace reviewed: scoped decode errors use existing bootstrap classification/fallback; local export errors use configured ferrors logging/exit; successful export summaries remain INFO. No new direct diagnostic print or raw remote error boundary was introduced. Existing facade/service error paths and execution mechanics are unchanged.
+- Focused validation passed: config selection in quickstart with `-json` ran 117 tests/subtests (0.582s); command selection `TestOperationalErrorLocalEmbed|TestEmbed|TestBypassRootBootstrap|TestCompletion|TestBootstrapMigration` ran 273 tests/subtests (5.005s). New regression names were selected and executed, including existing embed deployment fake-server controls.
+- `env GOFLAGS= GOWORK=off make test` ran once against verified untagged isolated targets. All 86 non-cmd packages with tests passed (19 packages had no tests); cmd hit Go's default 10-minute suite timeout in TestUpdateUserTaskAssignmentUnchanged (600.843s), with no assertion failures or race reports. Retained the successful packages and reran only `env GOFLAGS= GOWORK=off GORACE=atexit_sleep_ms=0 go test ./cmd -race -count=1 -timeout=20m -json`: all 15,692 tests/subtests passed in 623.412s. This establishes complete package race coverage across the two runs, not a passing initial make invocation.
+- Validation cleared inherited C8VOLT/helper/build/make overrides and reused the pinned Go 1.26.10 temporary GOROOT/vet overlay. No live services, integration targets, deployments or remote target discovery were used; real-engine behavior remains unverified.
+- `env GOFLAGS= GOWORK=off make docs-content` regenerated the two embed CLI references and index. Reviewed generated content/links and aligned README/configuration guidance; gofmt and git diff --check passed. Added command declarations are configuration dispatch helpers, not an execution lifecycle. No dependency, generated-client, public result schema or flag change was introduced.
+---

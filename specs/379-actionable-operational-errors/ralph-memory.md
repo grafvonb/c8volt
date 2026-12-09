@@ -15,6 +15,10 @@ Started: 2026-12-09T16:21:26Z
 - Preview/no-op writer failures need the same post-render boundary as mutation results. In process-variable keys output, use checked `fmt.Fprintln` on the selected result writer; `renderOutputLine` discards write errors.
 - `mutation_operational_errors_test.go` supplies a child-owned rejecting transport and separate configured/inherited/distinct-logger captures. Real commands exercise repeated HTTP failures, shared scopes, exact request counts, both DEBUG paths, suppression, fail-fast, confirmation and writer failures. Empty/all-success error combinations supplement these through the command post-service boundary. `mutation_operational_output_test.go` checks complete INFO records for success/preview/no-op; existing real-terminal tests now validate record framing after removing only the plain prompt.
 
+- `config.ResolveEffectiveLocalConfig` decodes only local app fields, logging and profile identity/content before remote values can fail. It reuses binding, profile overlay, configured-key tracking and version/log normalization; remote fields remain zero. Full resolution is unchanged.
+- `isLocalEmbedCommand` matches only canonical `embed list` / `embed export` paths; export consumes local config/logger instead of `NewCli`. Migration reporting uses a temporary parentless command, so pass the original leaf's scope into `resolveCommandConfig` explicitly.
+- `embed_local_test.go` owns rejecting subprocess transport and separate process/configured/inherited/distinct-logger captures. Zero request markers survive exits; pre-run assertions catch remote service construction even without HTTP. Local file/selection/bytes, JSON EOF, suppression, precedence and repeated invocations have execution coverage.
+
 ## Decisions
 
 - Keep recovery scoped to failed preparation: resetting all successful contexts changed existing cancel/delete no-op tenant-summary behavior in the full suite. Narrowing the marker lifetime restored the compatibility checks without changing those commands or tests.
@@ -25,12 +29,18 @@ Started: 2026-12-09T16:21:26Z
 - T002 stays in `cmd`: no facade/service workflow, schema, generated client, flag or dependency changes. Shared formatting and the small post-render error helper are mode-independent support, not a new lifecycle. Process-instance incident resolution remains a compatibility control.
 - T002 also corrects the demonstrated preview/no-op writer failure paths: process-variable JSON attempted another envelope, keys discarded writer errors, and task-variable previews logged raw writer errors. These use the same validated post-render policy; no additional work unit was started.
 
+- T003 also owns the required `flag_migration.go` adaptation: removed `embed list --details` must still resolve local reporting settings despite malformed remote profile fields. No remote validation, schema, flag, service workflow or execution mode changed.
+
 ## Gotchas
 
 - Plain logger output omits structured attributes that JSON logging retains. Verbose XML service records may include the selected resource key as a safe fact; use a different backend-body marker when testing raw evidence suppression.
 - The installed Go 1.26.10 lacks `pkg/tool/darwin_arm64/vet`; even `go test -vet=off` reported the missing tool. Built `cmd/vet` with that exact toolchain into `/tmp/c8volt-go12610-vet` and used a temporary GOROOT overlay (symlinks plus that vet binary), leaving the installed toolchain untouched. Current overlay: `/var/folders/jc/60f5tdds44d2v3b4fc0xs5700000gp/T/c8volt-go12610-vxnaxd6g`. Recreate if unavailable. Go 1.26.1 was used only for the initial failing regression reproduction.
 
 - Incident command fixtures require valid long numeric incident keys; short synthetic keys are rejected before reaching services, unlike these variable-update paths.
+
+- The current omitted version remains 8.9 (`toolx.CurrentCamundaVersion`), even though examples target 8.10. Preserve defaults and reject explicitly empty local versions. Logging is not profile-scoped.
+- `plain` diagnostic records carry RFC3339 timestamps; `plain-time` uses a short clock timestamp. Use `localEmbedDiagnosticRecords` for the local matrix rather than the plain-time-only bulk helper.
+- The full command race suite now exceeds Go's default 10-minute timeout. T003's `make test` passed all 86 other tested packages but timed out in cmd without assertion/race failures; the complete cmd rerun with `-timeout=20m` passed. For future full coverage allow a longer timeout up front or retain successful packages and rerun only cmd after a timeout.
 
 ## Reusable Commands
 
@@ -42,6 +52,8 @@ Started: 2026-12-09T16:21:26Z
 - T002 focused suite: `env GOFLAGS= GOWORK=off go test ./cmd -run 'TestOperationalError(Incident|ProcessVariables|UserTaskVariables|Mutation)|TestMutationFailure|TestResolveIncidentCommand|TestRenderIncidentResolution|TestUpdateProcessInstanceOutcome|TestUpdateUserTaskPartial|TestUpdateUserTaskFunctionalAndHTTPDiagnostics|TestUpdateUserTaskOutputModes|TestUpdateProcessInstanceTerminal|TestUpdateUserTaskTerminal|TestRenderUpdateProcessInstanceOutcomeStates|TestUserTaskVariableUpdate|Test.*Help' -count=1 -json`.
 - T002 broader race check: `env GOFLAGS= GOWORK=off GORACE=atexit_sleep_ms=0 go test ./cmd -race -run 'Test.*(Resolve|UpdateProcessInstance|UpdateUserTask|UserTaskVariable|ProcessInstanceVariable|OperationalError(Incident|ProcessVariables|UserTaskVariables|Mutation)|MutationFailure|BusinessID.*Variable|CommandContract|CommandCapability.*(Resolve|Update))' -count=1 -timeout=10m -json`. Use the existing toolchain overlay if needed and clear inherited app/helper/build overrides. No full-suite rerun is needed solely for T002 bookkeeping.
 
+- T003 focused checks: `env GOFLAGS= GOWORK=off go test ./config -run 'TestResolveEffectiveLocalConfig|TestResolveEffectiveConfig|TestResolveRequestRate|TestLog|TestAppNormalize' -count=1 -json`; `env GOFLAGS= GOWORK=off go test ./cmd -run 'TestOperationalErrorLocalEmbed|TestEmbed|TestBypassRootBootstrap|TestCompletion|TestBootstrapMigration' -count=1 -json`. Use the same isolated environment/toolchain overlay as earlier iterations.
+
 ## Do Not Repeat
 
 - Do not log raw auth/XML errors or replace the original typed error to change human text; use an explicit bounded override.
@@ -50,5 +62,4 @@ Started: 2026-12-09T16:21:26Z
 
 ## Current Handoff
 
-- T001 / US1 and T002 / US2 are complete and committed with coordinated records. Next dependency-ready work is T003 / US3: scoped local configuration and both local embed commands, including documentation and integrated isolated regression. Recheck `tasks.md` before selection. No blocking dependency.
-- T002 validation: focused suite passed 1,184 tests/subtests in 14.303s; broader affected-command race suite passed 2,463 tests/subtests in 77.457s with no failures or race reports. Docs generation, Go formatting and diff checks passed. Broader coverage includes process-instance incident resolution, task assignment/completion, business-ID updates and command contracts. T003 still owns the integrated full `make test` after root/config changes; retain the earlier T001 evidence in progress without claiming an additional full run here.
+- Feature complete; no handoff required.

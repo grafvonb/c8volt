@@ -63,6 +63,20 @@ c8volt --profile production config show
 
 `config show` redacts secrets. Validation is local; `test-connection` contacts Camunda and uses the same topology response to check the gateway version. Failures report a concise reason and a suggested check, including network, TLS and authentication problems. Other API commands run an automatic version advisory before their operation. A mismatch warns without changing the configured adapter.
 
+## Offline embedded resources
+
+`embed list` and `embed export` read only local selection and reporting settings: the configuration source, selected profile, Camunda version, logging, automation and exit-code controls. The usual flag > environment > profile > base > default precedence applies; logging remains outside profiles.
+
+Neither command initializes remote services, authenticates, or checks the gateway version. Missing or invalid remote-only authentication, API, HTTP, paging and backoff settings are ignored, including malformed numeric values in base configuration, selected/inactive profiles and environment variables. Malformed configuration files, unknown selected profiles, invalid local settings and invalid flag syntax still fail. An omitted version keeps the 8.9 default; an explicitly empty or unsupported version is rejected.
+
+```bash
+c8volt embed list --with-paths
+c8volt embed export --all --out ./fixtures
+c8volt embed export --file 'processdefinitions/C810_*.bpmn' --out ./fixtures
+```
+
+Listing and export `--all` select the configured version. Explicit names and quoted globs can export other version families. Existing files require `--force` to overwrite. Export summaries are INFO logger records, suppressed by quiet or WARN/ERROR levels; listing results remain on stdout, including requested JSON. `embed deploy` and other remote commands retain full remote validation and authentication.
+
 ## Tenant scope
 
 `app.tenant` sets the default tenant. `--tenant tenant-a` overrides it; `--all-tenants` clears the discovery filter within the authenticated identity's access. The two flags cannot be combined. Explicit keys use backend authorization without discovery filtering. Creation, deployment, and smoke tests require one destination tenant.

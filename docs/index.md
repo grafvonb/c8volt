@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-17-gcc9a4c07-dirty`, commit `cc9a4c07`, built `2026-12-09T16:59:16Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-18-g6463b2df-dirty`, commit `6463b2df`, built `2026-12-09T17:09:47Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -185,6 +185,15 @@ c8volt config test-connection
 c8volt get cluster topology
 c8volt get process-definition --latest
 ```
+
+`embed list` and `embed export` work offline: they do not initialize remote services, authenticate, or probe a gateway. Remote-only settings are ignored, including malformed HTTP, authentication, and paging/backoff values in configuration, profiles, or environment variables. Local configuration must still parse, the selected profile must exist, and version/logging settings must be valid.
+
+```bash
+c8volt embed list
+c8volt embed export --all --out ./fixtures
+```
+
+Listing and `--all` use the configured version; explicit export names and globs can select another version. Export summaries use the configured logger, and `--force` allows overwriting files. `embed deploy` still requires remote configuration and authentication.
 
 ## AI agents and automation
 

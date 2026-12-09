@@ -595,3 +595,28 @@ func TestOperationalErrorBootstrapLocalValidation(t *testing.T) {
 		}
 	}
 }
+
+// TestBootstrapMigrationLocalEmbed keeps the canonical local projection during
+// early legacy-flag rejection, including profile exit policy and JSON reporting.
+func TestBootstrapMigrationLocalEmbed(t *testing.T) {
+	isolateRequestRateEnvironment(t)
+	for _, format := range []string{"plain", "json"} {
+		content := "http: {request_rate: broken}\nactive_profile: dev\nprofiles: {dev: {app: {no_err_codes: true}, http: {timeout: []}}}\nlog: {format: " + format + "}\n"
+		out, stderr, logs := runLocalEmbedInvocation(t, content, []string{"embed", "ls", "--details"}, "configured", 0)
+		require.Empty(t, out+stderr)
+		require.Equal(t, [][2]string{{"ERROR", "invalid input: --details was removed; use --with-paths"}}, localEmbedDiagnosticRecords(t, logs, format))
+		out, stderr, logs = runLocalEmbedInvocation(t, content, []string{"embed", "ls", "--details", "--json", "--quiet"}, "configured", 0)
+		require.Empty(t, stderr+logs)
+		var envelope struct {
+			Outcome, Class, Command string
+			Detail                  struct{ Message string }
+		}
+		decoder := json.NewDecoder(strings.NewReader(out))
+		require.NoError(t, decoder.Decode(&envelope))
+		require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
+		require.Equal(t, "invalid", envelope.Outcome)
+		require.Equal(t, "invalid_input", envelope.Class)
+		require.Equal(t, "embed list", envelope.Command)
+		require.Equal(t, "invalid input: --details was removed; use --with-paths", envelope.Detail.Message)
+	}
+}

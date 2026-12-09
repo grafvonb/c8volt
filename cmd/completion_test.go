@@ -50,6 +50,11 @@ func TestBypassRootBootstrap_TreatsCompletionCommandsAsSharedUtilitySeam(t *test
 	require.True(t, bypassRootBootstrap(configTestConnectionCmd))
 	require.False(t, bypassRootBootstrap(getCmd))
 	require.False(t, bypassRootBootstrap(getClusterVersionCmd))
+	require.True(t, bypassRootBootstrap(embedListCmd))
+	require.True(t, bypassRootBootstrap(embedExportCmd))
+	require.False(t, bypassRootBootstrap(embedDeployCmd))
+	require.False(t, bypassRootBootstrap(embedCmd))
+	require.False(t, bypassRootBootstrap(&cobra.Command{Use: "list"}))
 }
 
 // Verifies completion requests work without config bootstrap and stay focused on candidates.

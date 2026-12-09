@@ -180,6 +180,15 @@ c8volt get cluster topology
 c8volt get process-definition --latest
 ```
 
+`embed list` and `embed export` work offline: they do not initialize remote services, authenticate, or probe a gateway. Remote-only settings are ignored, including malformed HTTP, authentication, and paging/backoff values in configuration, profiles, or environment variables. Local configuration must still parse, the selected profile must exist, and version/logging settings must be valid.
+
+```bash
+c8volt embed list
+c8volt embed export --all --out ./fixtures
+```
+
+Listing and `--all` use the configured version; explicit export names and globs can select another version. Export summaries use the configured logger, and `--force` allows overwriting files. `embed deploy` still requires remote configuration and authentication.
+
 ## AI agents and automation
 
 AI agents can discover the CLI contract, preview a change, and execute it without interactive prompts:

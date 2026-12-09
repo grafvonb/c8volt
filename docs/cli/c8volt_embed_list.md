@@ -13,6 +13,8 @@ List bundled BPMN fixture files
 List bundled BPMN fixture files for the configured Camunda version.
 
 Use before embed deploy or embed export to find exact file names. The selection matches embed deploy --all.
+Runs locally without authentication or a gateway connection; remote-only settings are ignored.
+Configuration must still be readable, with a valid profile, Camunda version, and logging settings.
 
 ```
 c8volt embed list [flags]

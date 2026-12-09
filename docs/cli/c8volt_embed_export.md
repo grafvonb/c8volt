@@ -13,6 +13,8 @@ Export bundled BPMN fixtures to local files
 Export bundled BPMN fixtures to local files.
 
 Use --all for the configured Camunda version, or repeat --file with exact names or quoted globs.
+Runs locally without authentication or a gateway connection; remote-only settings are ignored.
+Configuration must still be readable, with a valid profile, Camunda version, and logging settings.
 
 ```
 c8volt embed export [flags]
