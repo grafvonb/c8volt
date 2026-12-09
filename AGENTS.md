@@ -175,5 +175,5 @@
 
 ## Active Speckit Plan
 <!-- SPECKIT START -->
-- Active Speckit implementation plan: `specs/381-explain-connection-failures/plan.md`
+- Active Speckit implementation plan: `specs/379-actionable-operational-errors/plan.md`
 <!-- SPECKIT END -->
