@@ -12,11 +12,24 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func renderIncidentResolutionResults(cmd *cobra.Command, results incident.ResolutionResults) error {
+// renderIncidentResolutionResults selects operation failure before acceptance and
+// returns only output errors, leaving classification and exit to the command.
+func renderIncidentResolutionResults(cmd *cobra.Command, results incident.ResolutionResults, operationErr error) error {
 	if commandUsesSharedEnvelope(cmd, pickMode()) {
+		if operationErr != nil {
+			envelope := resultEnvelopeForError(cmd, operationErr)
+			envelope.Payload = results
+			return renderResultEnvelope(cmd, envelope)
+		}
+		if results.DryRun || !results.MutationSubmitted {
+			return renderSucceededResult(cmd, results)
+		}
 		return renderCommandResult(cmd, results)
 	}
 	for _, item := range results.Items {
+		if operationErr != nil && !flagVerbose {
+			continue
+		}
 		switch item.Status {
 		case incident.ResolutionStatusPlanned:
 			renderHumanLine(cmd, "dry run: incident %s would be resolved", item.IncidentKey)
@@ -25,28 +38,46 @@ func renderIncidentResolutionResults(cmd *cobra.Command, results incident.Resolu
 		case incident.ResolutionStatusSubmitted:
 			renderHumanLine(cmd, "resolved incident %s: submitted", item.IncidentKey)
 		case incident.ResolutionStatusSkipped:
+			if operationErr != nil {
+				renderHumanLine(cmd, "resolved incident %s: skipped", item.IncidentKey)
+				continue
+			}
 			renderHumanLine(cmd, "%s", incidentResolutionSkippedLineWithTimezone(item, commandShowTimezoneOffset(cmd)))
 		case incident.ResolutionStatusMutationFailed:
-			renderHumanLine(cmd, "resolved incident %s: mutation failed: %s", item.IncidentKey, item.Error)
+			renderHumanLine(cmd, "resolved incident %s: mutation failed", item.IncidentKey)
 		case incident.ResolutionStatusConfirmationFailed:
-			renderHumanLine(cmd, "resolved incident %s: confirmation failed: %s", item.IncidentKey, item.Error)
+			renderHumanLine(cmd, "resolved incident %s: confirmation failed (mutation accepted: %t)", item.IncidentKey, item.MutationAccepted)
 		default:
-			renderHumanLine(cmd, "resolved incident %s: %s", item.IncidentKey, item.Status)
+			renderHumanLine(cmd, "resolved incident %s: unknown", item.IncidentKey)
 		}
 	}
 	total, ok, failed := results.Totals()
 	if results.DryRun {
 		renderHumanLine(cmd, "dry run: resolve incidents: %d target(s) checked, %d ready or already skipped, %d failed; no changes applied", total, ok, failed)
-		if failed > 0 {
-			return fmt.Errorf("one or more incident resolution dry-run lookups failed")
-		}
 		return nil
 	}
 	renderHumanLine(cmd, "resolved: %d (confirmed/submitted/skipped: %d, failed: %d)", total, ok, failed)
-	if failed > 0 {
-		return fmt.Errorf("one or more incident resolutions failed")
-	}
 	return nil
+}
+
+// formatIncidentResolutionFailure uses authoritative counters without inferring acceptance from no-wait.
+func formatIncidentResolutionFailure(results incident.ResolutionResults, operationErr error) string {
+	accepted := 0
+	reasons := make([]string, 0, len(results.Items))
+	for _, item := range results.Items {
+		if item.MutationAccepted {
+			accepted++
+		}
+		if item.Status == incident.ResolutionStatusSkipped {
+			continue
+		}
+		reasons = append(reasons, mutationFailureReason(string(item.Status), item.MutationAccepted, item.ConfirmationStatus))
+	}
+	message := fmt.Sprintf("resolve incidents: %d target(s); submitted: %d, confirmed: %d, skipped: %d, failed: %d; mutation accepted: %d; %s; %s", results.Total, results.Submitted, results.Confirmed, results.Skipped, results.Failed, accepted, boundedMutationFailureGroups(reasons), boundedCommandFailureReason(operationErr))
+	if results.DryRun {
+		message += "; dry run; no changes applied"
+	}
+	return message
 }
 
 func incidentResolutionSkippedLine(item incident.ResolutionResult) string {

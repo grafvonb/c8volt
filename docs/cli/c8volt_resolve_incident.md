@@ -14,6 +14,10 @@ Resolve incidents by key.
 
 Provide repeated --key values or newline-separated keys from stdin with '-'. Each unique incident is resolved once. By default c8volt waits until it is no longer active.
 
+Failures retain partial results and the original exit status, including with --no-wait.
+JSON returns one failed result. Other formats report a compact error with outcome counts;
+use --verbose for per-incident facts and --debug for redacted HTTP diagnostics.
+
 ```
 c8volt resolve incident [flags]
 ```

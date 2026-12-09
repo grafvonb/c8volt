@@ -21,6 +21,11 @@ instance with uniqueness disabled (only c8.10+). Use explicit keys; assignment
 cannot be combined with variable updates, and reassignment conflicts.
 Use --dry-run to review the plan.
 
+Variable-update failures retain partial results and the original exit status.
+JSON returns one failed result, including with --no-wait. Other formats report a
+compact error with outcome counts; --verbose lists safe per-instance facts.
+An accepted write whose confirmation fails remains accepted, not confirmed.
+
 ```
 c8volt update process-instance [flags]
 ```

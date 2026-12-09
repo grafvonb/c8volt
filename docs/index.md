@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-16-gdb3e34c1-dirty`, commit `db3e34c1`, built `2026-12-09T16:40:45Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-17-gcc9a4c07-dirty`, commit `cc9a4c07`, built `2026-12-09T16:59:16Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -228,7 +228,10 @@ v5 is a breaking CLI release. Update scripts to the current grammar; renamed fla
 Known connection and authentication failures include a bounded cause and a useful next check without DEBUG.
 Authentication startup and process-definition XML failures use the configured ERROR logger, including under `--quiet`.
 Normal and verbose diagnostics omit credentials, request URLs, and response bodies; successful XML remains unchanged on stdout.
-Use `--verbose` for operational detail and `--debug` for redacted HTTP diagnostics.
+Incident-resolution and variable-update failures retain partial results and the original exit status, including with `--no-wait`.
+JSON emits one failed envelope; other formats report one compact ERROR with outcome counts, even under `--quiet` or WARN/ERROR logging.
+Accepted writes can still fail confirmation. User-task outcomes remain separate from shared scope writes.
+Use `--verbose` for safe per-resource facts and `--debug` for redacted HTTP diagnostics.
 
 ## Documentation and project
 

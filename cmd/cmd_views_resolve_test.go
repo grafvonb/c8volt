@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestRenderIncidentResolutionResults_HumanOutputShowsPerTargetStatuses preserves successful per-target wording and aggregate totals.
 func TestRenderIncidentResolutionResults_HumanOutputShowsPerTargetStatuses(t *testing.T) {
 	prevJSON := flagViewAsJson
 	flagViewAsJson = false
@@ -29,7 +30,7 @@ func TestRenderIncidentResolutionResults_HumanOutputShowsPerTargetStatuses(t *te
 		},
 	}
 
-	require.NoError(t, renderIncidentResolutionResults(cmd, results))
+	require.NoError(t, renderIncidentResolutionResults(cmd, results, nil))
 
 	output := buf.String()
 	require.Contains(t, output, "resolved incident 2251799813685249: confirmed")
@@ -38,6 +39,7 @@ func TestRenderIncidentResolutionResults_HumanOutputShowsPerTargetStatuses(t *te
 	require.Contains(t, output, "resolved: 3 (confirmed/submitted/skipped: 3, failed: 0)")
 }
 
+// TestRenderIncidentResolutionResults_JSONUsesSharedEnvelope retains the successful payload and existing shared envelope.
 func TestRenderIncidentResolutionResults_JSONUsesSharedEnvelope(t *testing.T) {
 	prevJSON := flagViewAsJson
 	flagViewAsJson = true
@@ -63,7 +65,7 @@ func TestRenderIncidentResolutionResults_JSONUsesSharedEnvelope(t *testing.T) {
 		MutationSubmitted: true,
 	}
 
-	require.NoError(t, renderIncidentResolutionResults(cmd, results))
+	require.NoError(t, renderIncidentResolutionResults(cmd, results, nil))
 
 	var envelope map[string]any
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &envelope))
@@ -80,6 +82,7 @@ func TestRenderIncidentResolutionResults_JSONUsesSharedEnvelope(t *testing.T) {
 	require.Equal(t, true, item["mutationSubmitted"])
 }
 
+// TestRenderIncidentResolutionResults_DryRunHumanOutputIsCompact retains preview wording without submission claims.
 func TestRenderIncidentResolutionResults_DryRunHumanOutputIsCompact(t *testing.T) {
 	prevJSON := flagViewAsJson
 	flagViewAsJson = false
@@ -102,7 +105,7 @@ func TestRenderIncidentResolutionResults_DryRunHumanOutputIsCompact(t *testing.T
 		DryRun:  true,
 	}
 
-	require.NoError(t, renderIncidentResolutionResults(cmd, results))
+	require.NoError(t, renderIncidentResolutionResults(cmd, results, nil))
 
 	output := buf.String()
 	require.Contains(t, output, "dry run: incident 2251799813685249 would be resolved")
@@ -110,6 +113,7 @@ func TestRenderIncidentResolutionResults_DryRunHumanOutputIsCompact(t *testing.T
 	require.NotContains(t, output, "resolved:")
 }
 
+// TestRenderIncidentResolutionResults_JSONDryRunPayloadIgnoresVerbose keeps machine preview evidence independent of verbose rendering.
 func TestRenderIncidentResolutionResults_JSONDryRunPayloadIgnoresVerbose(t *testing.T) {
 	prevJSON := flagViewAsJson
 	prevVerbose := flagVerbose
@@ -138,7 +142,7 @@ func TestRenderIncidentResolutionResults_JSONDryRunPayloadIgnoresVerbose(t *test
 		DryRun:  true,
 	}
 
-	require.NoError(t, renderIncidentResolutionResults(cmd, results))
+	require.NoError(t, renderIncidentResolutionResults(cmd, results, nil))
 	defaultOutput := buf.String()
 	payload := requireDryRunEnvelopePayload(t, defaultOutput)
 	require.Equal(t, "resolveIncident", payload["operation"])
@@ -147,7 +151,7 @@ func TestRenderIncidentResolutionResults_JSONDryRunPayloadIgnoresVerbose(t *test
 
 	buf.Reset()
 	flagVerbose = true
-	require.NoError(t, renderIncidentResolutionResults(cmd, results))
+	require.NoError(t, renderIncidentResolutionResults(cmd, results, nil))
 	require.JSONEq(t, defaultOutput, buf.String())
 }
 

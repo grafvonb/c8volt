@@ -322,12 +322,12 @@ func TestResolveIncidentCommand_NoWaitPartialFailureRendersSuccessfulTargets(t *
 	require.Error(t, err)
 	require.False(t, sawWait)
 	require.Equal(t, map[string]int{"2251799813685249": 1, "2251799813685250": 1}, resolveCounts)
-	require.Contains(t, string(output), "resolved incident 2251799813685249: submitted")
-	require.Contains(t, string(output), "resolved incident 2251799813685250: mutation failed")
+	require.NotContains(t, string(output), "resolved incident 2251799813685249: submitted")
+	require.Contains(t, string(output), "ERROR resolve incidents: 2 target(s); submitted: 1, confirmed: 0, skipped: 0, failed: 1; mutation accepted: 1; mutation failed: 1;")
 	require.Contains(t, string(output), "resolved: 2 (confirmed/submitted/skipped: 1, failed: 1)")
 }
 
-// TestResolveIncidentCommand_JSONPartialFailurePrintsSingleEnvelope preserves the existing command contract with advisory-aware fixtures.
+// TestResolveIncidentCommand_JSONPartialFailurePrintsSingleEnvelope retains original failure class, partial payload and exactly one envelope.
 func TestResolveIncidentCommand_JSONPartialFailurePrintsSingleEnvelope(t *testing.T) {
 	resolveCounts := map[string]int{}
 	srv := newIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +359,7 @@ func TestResolveIncidentCommand_JSONPartialFailurePrintsSingleEnvelope(t *testin
 	t.Cleanup(srv.Close)
 	cfgPath := writeTestConfigForVersion(t, srv.URL, "8.8")
 
-	output, err := testx.RunCmdSubprocess(t, "TestResolveIncidentCommand_JSONPartialFailureHelper", map[string]string{
+	stdout, stderr, err := testx.RunCmdSubprocessInDirWithSeparateOutputs(t, "TestResolveIncidentCommand_JSONPartialFailureHelper", "", map[string]string{
 		"C8VOLT_TEST_CONFIG": cfgPath,
 		"C8VOLT_TEST_RESOLVE_ARGS": marshalResolveArgsForEnv(t, []string{
 			"--json",
@@ -369,7 +369,12 @@ func TestResolveIncidentCommand_JSONPartialFailurePrintsSingleEnvelope(t *testin
 			"--key", "2251799813685249",
 			"--key", "2251799813685250",
 		}),
-	})
+	}, "")
+	require.Empty(t, stderr)
+	output := []byte(stdout)
+	decoded := decodeSingleProcessInstanceOutcomeEnvelope(t, stdout)
+	require.Equal(t, "not_found", decoded["class"])
+	require.Equal(t, "not_found", requireJSONObject(t, decoded["detail"])["class"])
 	require.Error(t, err)
 	exitErr, ok := err.(*exec.ExitError)
 	require.True(t, ok)
@@ -389,7 +394,7 @@ func TestResolveIncidentCommand_JSONPartialFailurePrintsSingleEnvelope(t *testin
 		} `json:"payload"`
 	}
 	require.NoError(t, json.Unmarshal(output, &envelope))
-	require.Equal(t, "accepted", envelope.Outcome)
+	require.Equal(t, "failed", envelope.Outcome)
 	require.Equal(t, 1, envelope.Payload.Submitted)
 	require.Equal(t, 1, envelope.Payload.Failed)
 	require.Len(t, envelope.Payload.Items, 2)
@@ -475,7 +480,8 @@ func TestResolveIncidentCommand_RetryExhaustionReportsConfirmationFailure(t *tes
 	require.Error(t, err)
 	require.Equal(t, 2, getCount)
 	require.Contains(t, string(output), "confirmation failed")
-	require.Contains(t, string(output), "wait exceeded retries; max 1")
+	require.NotContains(t, string(output), "wait exceeded retries; max 1")
+	require.Contains(t, string(output), "ERROR resolve incidents: 1 target(s);")
 }
 
 func TestResolveIncidentCommand_InvalidFlagKeyHelper(t *testing.T) {

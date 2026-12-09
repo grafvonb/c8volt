@@ -6,7 +6,6 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/spf13/cobra"
 )
 
@@ -17,6 +16,7 @@ var (
 	flagUpdateUserTaskVarsFile string
 )
 
+// updateUserTaskCmd dispatches task mutations and preserves variable-update failure evidence.
 var updateUserTaskCmd = &cobra.Command{
 	Use:   "user-task [-]",
 	Short: "Update variables, complete, assign or unassign user tasks by key",
@@ -32,7 +32,12 @@ Replacing another assignee requires approval or --force; --auto-confirm alone
 does not authorize replacement. Assignment modes cannot include variables.
 
 Use --dry-run to preview. Completion and assignment await the backend response
-and cannot be combined with --no-wait.`,
+and cannot be combined with --no-wait.
+
+Variable-update failures retain partial task and scope results and the original
+exit status. JSON returns one failed result, including with --no-wait. Other
+formats report a compact error with task outcome counts; --verbose lists safe
+task and scope facts. Accepted writes are not necessarily confirmed.`,
 	Example: `  c8volt update user-task --key <user-task-key> --set-vars-file vars.json --dry-run
   c8volt update user-task --key <user-task-key> --complete --set-vars '{"approved":true}'
   c8volt update user-task --key <user-task-key> --set-assignee alice --dry-run
@@ -87,19 +92,19 @@ and cannot be combined with --no-wait.`,
 		}
 		if flagDryRun {
 			if err := renderUpdateUserTaskVariablePreview(cmd, plan); err != nil {
-				ferrors.HandleAndExit(log, cfg.App.NoErrCodes, fmt.Errorf("render update dry-run result: %w", err))
+				finishMutationResult(cmd, log, cfg.App.NoErrCodes, nil, err, "update user-task variables", "")
 			}
 			return
 		}
 		if !userTaskVariablePlanHasChanges(plan) {
 			if err := renderUpdateUserTaskVariablePlan(cmd, plan); err != nil {
-				ferrors.HandleAndExit(log, cfg.App.NoErrCodes, fmt.Errorf("render update plan: %w", err))
+				finishMutationResult(cmd, log, cfg.App.NoErrCodes, nil, err, "update user-task variables", "")
 			}
 			return
 		}
 		if !shouldImplicitlyConfirm(cmd) {
 			if err := renderUpdateUserTaskVariablePlan(cmd, plan); err != nil {
-				ferrors.HandleAndExit(log, cfg.App.NoErrCodes, fmt.Errorf("render update plan: %w", err))
+				finishMutationResult(cmd, log, cfg.App.NoErrCodes, nil, err, "update user-task variables", "")
 			}
 			requestedUpdates := plan.VariableAddCount + plan.VariableChangeCount
 			prompt := fmt.Sprintf("You are about to update %d requested variable value(s) on %d user task(s). Do you want to proceed?", requestedUpdates, plan.UpdateCount)
@@ -109,18 +114,13 @@ and cannot be combined with --no-wait.`,
 		}
 
 		results, executeErr := cli.ExecuteUserTaskVariableUpdates(cmd.Context(), plan, flagWorkers, collectExplicitAdminInputOptions()...)
+		var renderErr error
 		if executeErr != nil {
-			if len(results.Items) > 0 {
-				if err := renderUpdateUserTaskVariableFailure(cmd, results, executeErr); err != nil {
-					ferrors.HandleAndExit(log, cfg.App.NoErrCodes, fmt.Errorf("render partial update result: %w", err))
-				}
-				exitAfterRenderedResult(cfg.App.NoErrCodes, executeErr)
-			}
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("update user-task variables: %w", executeErr))
+			renderErr = renderUpdateUserTaskVariableFailure(cmd, results, executeErr)
+		} else {
+			renderErr = renderUpdateUserTaskVariableResults(cmd, results)
 		}
-		if err := renderUpdateUserTaskVariableResults(cmd, results); err != nil {
-			ferrors.HandleAndExit(log, cfg.App.NoErrCodes, fmt.Errorf("render update result: %w", err))
-		}
+		finishMutationResult(cmd, log, cfg.App.NoErrCodes, executeErr, renderErr, "update user-task variables", formatUserTaskVariableFailure(results, executeErr))
 	},
 }
 
