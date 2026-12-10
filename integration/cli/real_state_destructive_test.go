@@ -676,6 +676,8 @@ func validateRealStateResolveIncidentFailFast(t *testing.T, profile integrationP
 	return requireRealStateActiveIncidentEventually(t, profile, unscheduledIncident.ProcessInstanceKey, true, 30*time.Second)
 }
 
+// validateRealStateResolveIncidentPartialEnvelope requires a failed batch outcome
+// while retaining any accepted per-incident submissions under --no-wait.
 func validateRealStateResolveIncidentPartialEnvelope(result commandResult, validIncidentKey string, missingIncidentKey string, wantSubmitted int, wantFailed int) error {
 	if result.Err == nil {
 		return fmt.Errorf("resolve incident partial scenario unexpectedly succeeded")
@@ -683,7 +685,7 @@ func validateRealStateResolveIncidentPartialEnvelope(result commandResult, valid
 	if err := requireRealStateJSONStdoutClean(result, "resolve incident partial real-state"); err != nil {
 		return err
 	}
-	if err := requireVolumeEnvelopeOutcome(result.Stdout, "accepted"); err != nil {
+	if err := requireVolumeEnvelopeOutcome(result.Stdout, "failed"); err != nil {
 		return err
 	}
 	var payload struct {
