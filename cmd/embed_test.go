@@ -26,6 +26,7 @@ func TestEmbedListHelp_DocumentsReadOnlyDiscoveryExamples(t *testing.T) {
 	require.Contains(t, output, "List bundled BPMN fixture files for the configured Camunda version")
 	require.Contains(t, output, "c8volt embed list --with-paths")
 	require.Contains(t, output, "c8volt --json embed list")
+	require.Contains(t, output, "Runs locally without authentication or a gateway connection")
 }
 
 func TestEmbedListCommand_FiltersFilesForConfiguredCamundaVersion(t *testing.T) {
@@ -73,6 +74,7 @@ func TestEmbedListCommand_V810UsesNativeProductionFixtures(t *testing.T) {
 	require.NotContains(t, output, "processdefinitions/C89_")
 }
 
+// TestEmbedExportHelp_DocumentsSelectionWorkflow describes offline selection and local validation.
 func TestEmbedExportHelp_DocumentsSelectionWorkflow(t *testing.T) {
 	output := executeRootForTest(t, "embed", "export", "--help")
 
@@ -80,6 +82,8 @@ func TestEmbedExportHelp_DocumentsSelectionWorkflow(t *testing.T) {
 	require.Contains(t, output, "Use --all for the configured Camunda version")
 	require.Contains(t, output, "c8volt embed export --all --out ./fixtures")
 	require.Contains(t, output, "quote patterns in the shell like zsh")
+	require.Contains(t, output, "remote-only settings are ignored")
+	require.Contains(t, output, "valid profile, Camunda version, and logging settings")
 }
 
 // Verifies embed deploy keeps --run as a creation shortcut without adding state expectation flags.

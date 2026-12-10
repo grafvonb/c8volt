@@ -26,7 +26,9 @@ var embedListCmd = &cobra.Command{
 	Short: "List bundled BPMN fixture files",
 	Long: `List bundled BPMN fixture files for the configured Camunda version.
 
-Use before embed deploy or embed export to find exact file names. The selection matches embed deploy --all.`,
+Use before embed deploy or embed export to find exact file names. The selection matches embed deploy --all.
+Runs locally without authentication or a gateway connection; remote-only settings are ignored.
+Configuration must still be readable, with a valid profile, Camunda version, and logging settings.`,
 	Example: `  c8volt embed list
   c8volt embed list --with-paths
   c8volt --json embed list`,

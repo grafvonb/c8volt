@@ -21,6 +21,8 @@ then use ops playbooks for repair, retention, purge, and runtime analysis.
 Preview changes with --dry-run where supported. Use --auto-confirm for unattended
 execution and --json for scripts. See capabilities --json for command support.
 Known connection and authentication failures include guidance without --debug.
+Authentication startup failures use the selected command's configured logger;
+credentials and transport details stay out of normal and verbose diagnostics.
 
 ```
 c8volt [flags]

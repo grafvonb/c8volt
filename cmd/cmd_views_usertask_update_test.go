@@ -182,7 +182,7 @@ func TestUserTaskVariableUpdateResultContracts(t *testing.T) {
 		require.Equal(t,
 			"updated user-task confirmed: confirmed; scopes: scope-a=submitted\n"+
 				"updated user-task unchanged: unchanged\n"+
-				"updated user-task failed: mutation failed: denied\n"+
+				"updated user-task failed: mutation failed\n"+
 				"updated user-task skipped: skipped\n"+
 				"updated: 4 (confirmed/submitted: 1, unchanged: 1, failed: 1, skipped: 1)\n",
 			output.String(),

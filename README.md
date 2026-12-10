@@ -180,6 +180,15 @@ c8volt get cluster topology
 c8volt get process-definition --latest
 ```
 
+`embed list` and `embed export` work offline: they do not initialize remote services, authenticate, or probe a gateway. Remote-only settings are ignored, including malformed HTTP, authentication, and paging/backoff values in configuration, profiles, or environment variables. Local configuration must still parse, the selected profile must exist, and version/logging settings must be valid.
+
+```bash
+c8volt embed list
+c8volt embed export --all --out ./fixtures
+```
+
+Listing and `--all` use the configured version; explicit export names and globs can select another version. Export summaries use the configured logger, and `--force` allows overwriting files. `embed deploy` still requires remote configuration and authentication.
+
 ## AI agents and automation
 
 AI agents can discover the CLI contract, preview a change, and execute it without interactive prompts:
@@ -220,7 +229,12 @@ v5 is a breaking CLI release. Update scripts to the current grammar; renamed fla
 - Set `--tenant` to narrow discovery. `--all-tenants` clears that filter within authorized access. Explicit keys use backend authorization; creation and deployment require one tenant.
 
 Known connection and authentication failures include a bounded cause and a useful next check without DEBUG.
-Use `--verbose` for operational detail and `--debug` for redacted HTTP diagnostics.
+Authentication startup and process-definition XML failures use the configured ERROR logger, including under `--quiet`.
+Normal and verbose diagnostics omit credentials, request URLs, and response bodies; successful XML remains unchanged on stdout.
+Incident-resolution and variable-update failures retain partial results and the original exit status, including with `--no-wait`.
+JSON emits one failed envelope; other formats report one compact ERROR with outcome counts, even under `--quiet` or WARN/ERROR logging.
+Accepted writes can still fail confirmation. User-task outcomes remain separate from shared scope writes.
+Use `--verbose` for safe per-resource facts and `--debug` for redacted HTTP diagnostics.
 
 ## Documentation and project
 

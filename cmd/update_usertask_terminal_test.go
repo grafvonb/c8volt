@@ -163,6 +163,21 @@ func TestUpdateUserTaskTerminal(t *testing.T) {
 			} else {
 				require.NotContains(t, result.Stderr, "Do you want to proceed?")
 			}
+			// Validate complete logger framing after removing only the plain interactive prompt.
+			logOutput := result.Stderr
+			if test.prompt {
+				promptText := test.promptText
+				if promptText == "" {
+					promptText = updateUserTaskTerminalPrompt
+				}
+				logOutput = strings.Replace(logOutput, promptText, "", 1)
+			}
+			for _, record := range bulkCompletionDiagnosticRecords(t, logOutput, "plain-time") {
+				if test.wantExitCode == 0 {
+					require.Equal(t, "INFO", record[0])
+				}
+			}
+
 			if test.preview {
 				require.Contains(t, result.Stderr, "~ approved (inherited, element:201): false -> true")
 			}

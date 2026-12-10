@@ -24,6 +24,11 @@ does not authorize replacement. Assignment modes cannot include variables.
 Use --dry-run to preview. Completion and assignment await the backend response
 and cannot be combined with --no-wait.
 
+Variable-update failures retain partial task and scope results and the original
+exit status. JSON returns one failed result, including with --no-wait. Other
+formats report a compact error with task outcome counts; --verbose lists safe
+task and scope facts. Accepted writes are not necessarily confirmed.
+
 ```
 c8volt update user-task [-] [flags]
 ```

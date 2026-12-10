@@ -49,6 +49,14 @@ Please keep changes focused, documented, and tested. When a change affects
 commands, configuration, generated documentation, release artifacts, licensing,
 or security behavior, update the related docs in the same pull request.
 
+## Tests and Coverage
+
+Run `make test` for the race-enabled test suite or `make cover` for race-enabled
+coverage. Both use a 20-minute per-package timeout because the CLI subprocess
+tests can exceed Go's default 10-minute limit. Override it when needed, for
+example with `make cover TEST_TIMEOUT=30m`. `make cover.html` uses the same limit
+when collecting coverage.
+
 ## Local Documentation Site
 
 The local Jekyll documentation site uses Ruby gems with native extensions.

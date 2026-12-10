@@ -4,6 +4,8 @@
 BINARY := c8volt
 BIN_DIR := bin
 PKG := ./...
+# The subprocess-heavy CLI race/coverage suite exceeds Go's default 10m limit.
+TEST_TIMEOUT ?= 20m
 COVER_DIR := .coverage
 COVER_OUT := $(COVER_DIR)/coverage.out
 COVER_HTML := $(COVER_DIR)/coverage.html
@@ -169,7 +171,7 @@ run: build ## Build the binary and print the CLI help output.
 
 test: ## Run the full Go test suite with the race detector enabled.
 	# Avoid a one-second race-detector exit delay for every CLI test subprocess.
-	GORACE="$(GORACE) atexit_sleep_ms=0" go test $(PKG) -race -count=1
+	GORACE="$(GORACE) atexit_sleep_ms=0" go test $(PKG) -race -count=1 -timeout=$(TEST_TIMEOUT)
 
 integration-test-confirm:
 	@if [ "$(C8VOLT_IT_SHOW_SETTINGS)" = "1" ]; then \
@@ -327,7 +329,7 @@ clean: ## Remove local build artifacts and coverage output.
 
 cover: ## Generate a text coverage report and print the total coverage summary.
 	mkdir -p $(COVER_DIR)
-	GORACE="$(GORACE) atexit_sleep_ms=0" go test $(PKG) -race -covermode=atomic -coverprofile=$(COVER_OUT)
+	GORACE="$(GORACE) atexit_sleep_ms=0" go test $(PKG) -race -covermode=atomic -coverprofile=$(COVER_OUT) -timeout=$(TEST_TIMEOUT)
 	go tool cover -func=$(COVER_OUT) | tail -n 1
 
 cover.html: cover ## Generate the HTML coverage report after collecting coverage data.
