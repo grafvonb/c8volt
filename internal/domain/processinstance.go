@@ -277,6 +277,10 @@ type ProcessInstanceSearchRequest struct {
 	DirectIncidentIndex  bool
 	DirectIncidentFilter IncidentFilter
 	ReportedTotalAllowed bool
+	// DiscoveryTenant excludes conflicting tenant observations before local predicates run.
+	DiscoveryTenant string
+	// RequireExplicitContinuation bars inferred exhaustion and guessed offsets for dependent selection.
+	RequireExplicitContinuation bool
 }
 
 // ProcessInstanceSearchPageStep carries one selected page plus service-owned

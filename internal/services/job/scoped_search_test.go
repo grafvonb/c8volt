@@ -233,7 +233,7 @@ func TestJobProcessScopeStandaloneAndLegacy(t *testing.T) {
 }
 
 // TestJobProcessScopeIncompleteRead checks missing native facts, detached visitor data,
-// preserved partial results and explicit rejection of unresolved upstream routes.
+// preserved partial results and explicit rejection of missing upstream dependencies.
 func TestJobProcessScopeIncompleteRead(t *testing.T) {
 	cfg := testConfig()
 	cfg.App.Tenant = "tenant"
@@ -300,3 +300,273 @@ func (s scopedSearchPort) SearchJobsPages(_ context.Context, query d.JobSearchQu
 type unusedDefinitionScopePort struct{ processdefinition.API }
 type unusedInstanceScopePort struct{ processinstance.API }
 type unusedIncidentScopePort struct{ incident.API }
+
+// TestJobProcessScopeEmptyUpstreamSearch requires authoritative empty discovery before skipping every job read.
+func TestJobProcessScopeEmptyUpstreamSearch(t *testing.T) {
+	for _, version := range []toolx.CamundaVersion{toolx.V88, toolx.V89, toolx.V810} {
+		for _, route := range []string{"instance", "definition"} {
+			t.Run(string(version)+"/"+route, func(t *testing.T) {
+				var calls atomic.Int32
+				cfg := testConfig()
+				cfg.App.Tenant = "tenant"
+				cfg.App.CamundaVersion = version
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					call := calls.Add(1)
+					want := "/process-instances/search"
+					if route == "definition" {
+						want = "/process-definitions/search"
+					}
+					if !assert.Equal(t, want, r.URL.Path) || !assert.Equal(t, http.MethodPost, r.Method) {
+						http.Error(w, "unexpected endpoint", 500)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if call == 5 {
+						fmt.Fprint(w, `{"items":[],"page":{}}`)
+						return
+					}
+					fmt.Fprint(w, `{"items":[],"page":{"totalItems":0}}`)
+				}))
+				defer server.Close()
+				cfg.APIs.Camunda.BaseURL = server.URL
+				definitions, err := processdefinition.New(cfg, server.Client(), nil)
+				require.NoError(t, err)
+				instances, err := processinstance.New(cfg, server.Client(), nil)
+				require.NoError(t, err)
+				api := job.NewWithProcessScope(nil, definitions, instances, nil, cfg)
+				filter := d.ProcessInstanceFilter{State: d.StateActive}
+				if route == "definition" {
+					filter = d.ProcessInstanceFilter{BpmnProcessId: "order", ProcessVersionTag: "live"}
+				}
+				query := d.JobSearchQuery{Limit: 7, ProcessScope: &d.ProcessScopeRequest{Search: &d.ProcessScopeSearch{Filter: filter}}}
+				result, err := api.SearchJobs(t.Context(), query)
+				require.NoError(t, err)
+				require.Equal(t, []d.Job{}, result.Items)
+				require.EqualValues(t, 7, result.Limit)
+				pages, err := api.SearchJobsPages(t.Context(), query, func(d.JobSearchPageStep) (d.JobSearchPageAction, error) {
+					t.Fatal("empty upstream scope must not invent a job page")
+					return d.JobSearchPageActionStop, nil
+				})
+				require.NoError(t, err)
+				require.Equal(t, []d.Job{}, pages.Items)
+				require.Zero(t, pages.Pages)
+				request := d.JobPageRequest{From: 3, Size: 2, After: "caller"}
+				page, err := api.SearchJobsPage(t.Context(), query, request)
+				require.NoError(t, err)
+				require.Equal(t, request, page.Request)
+				require.Equal(t, d.ProcessInstanceOverflowStateNoMore, page.OverflowState)
+				require.Zero(t, page.RawItemCount)
+				count, err := api.SearchJobsTotal(t.Context(), query)
+				require.NoError(t, err)
+				require.Zero(t, count)
+				require.EqualValues(t, 4, calls.Load())
+
+				result, err = api.SearchJobs(t.Context(), query)
+				require.ErrorIs(t, err, d.ErrMalformedResponse)
+				require.Empty(t, result.Items)
+				require.EqualValues(t, 5, calls.Load())
+			})
+		}
+	}
+}
+
+// TestJobProcessScopeDefinitionDiscovery exhausts version/tag pages before issuing a native key-set query.
+func TestJobProcessScopeDefinitionDiscovery(t *testing.T) {
+	for _, version := range []toolx.CamundaVersion{toolx.V88, toolx.V89, toolx.V810} {
+		t.Run(string(version), func(t *testing.T) {
+			var definitionCalls, jobCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("unexpected method %s", r.Method)
+					http.Error(w, "unexpected method", 500)
+					return
+				}
+				var body struct {
+					Filter map[string]any
+					Page   struct {
+						Limit int32
+						After string
+					}
+				}
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+					http.Error(w, "bad request", 400)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/process-definitions/search":
+					definitionCalls.Add(1)
+					assert.Equal(t, map[string]any{
+						"processDefinitionId": "order", "version": float64(3), "versionTag": "stable", "tenantId": "tenant",
+					}, body.Filter)
+					assert.EqualValues(t, processdefinition.MaxResultSize, body.Page.Limit)
+					switch body.Page.After {
+					case "":
+						fmt.Fprint(w, `{"items":[
+							{"processDefinitionKey":"10","processDefinitionId":"order","version":3,"versionTag":"stable","tenantId":"tenant"},
+							{"processDefinitionKey":"20","processDefinitionId":"order","version":4,"versionTag":"stable","tenantId":"tenant"},
+							{"processDefinitionKey":"30","processDefinitionId":"order","version":3,"versionTag":"old","tenantId":"tenant"},
+							{"processDefinitionKey":"40","processDefinitionId":"other","version":3,"versionTag":"stable","tenantId":"tenant"},
+							{"processDefinitionKey":"50","processDefinitionId":"order","version":3,"versionTag":"stable","tenantId":"outside"}
+						],"page":{"totalItems":6,"endCursor":"definitions-a"}}`)
+					case "definitions-a":
+						fmt.Fprint(w, `{"items":[],"page":{"totalItems":6,"endCursor":"definitions-b"}}`)
+					case "definitions-b":
+						fmt.Fprint(w, `{"items":[
+							{"processDefinitionKey":"10","processDefinitionId":"order","version":3,"versionTag":"stable","tenantId":"tenant"},
+							{"processDefinitionKey":"2","processDefinitionId":"order","version":3,"versionTag":"stable","tenantId":"tenant"}
+						],"page":{"totalItems":6}}`)
+					default:
+						t.Errorf("unexpected definition cursor %q", body.Page.After)
+						http.Error(w, "unexpected cursor", 500)
+					}
+				case "/jobs/search":
+					assert.Equal(t, jobCalls.Add(1)*3, definitionCalls.Load())
+					assert.Equal(t, map[string]any{
+						"processDefinitionId": "order", "processDefinitionKey": map[string]any{"$in": []any{"2", "10"}},
+						"type": "work", "tenantId": "tenant",
+					}, body.Filter)
+					fmt.Fprint(w, `{"items":[
+						{"jobKey":"1","processDefinitionId":"order","processDefinitionKey":"20","type":"work","tenantId":"tenant"},
+						{"jobKey":"2","processDefinitionId":"order","processDefinitionKey":"2","type":"work","tenantId":"tenant"},
+						{"jobKey":"3","processDefinitionId":"other","processDefinitionKey":"10","type":"work","tenantId":"tenant"},
+						{"jobKey":"4","processDefinitionId":"order","processDefinitionKey":"10","type":"work","tenantId":"tenant"}
+					],"page":{"totalItems":4}}`)
+				default:
+					t.Errorf("unexpected endpoint %s", r.URL.Path)
+					http.Error(w, "unexpected endpoint", 500)
+				}
+			}))
+			defer server.Close()
+			cfg := testConfig()
+			cfg.App.Tenant = "tenant"
+			cfg.App.CamundaVersion = version
+			cfg.APIs.Camunda.BaseURL = server.URL
+			raw, err := job.New(cfg, server.Client(), nil)
+			require.NoError(t, err)
+			definitions, err := processdefinition.New(cfg, server.Client(), nil)
+			require.NoError(t, err)
+			api := job.NewWithProcessScope(raw, definitions, unusedInstanceScopePort{}, unusedIncidentScopePort{}, cfg)
+			query := d.JobSearchQuery{Type: "work", BatchSize: 4, Limit: 1, ProcessScope: &d.ProcessScopeRequest{
+				Search: &d.ProcessScopeSearch{Filter: d.ProcessInstanceFilter{
+					BpmnProcessId: "order", ProcessVersion: 3, ProcessVersionTag: "stable", State: d.StateAll,
+				}},
+			}}
+			result, err := api.SearchJobs(t.Context(), query, services.WithIgnoreTenant(), services.WithStat())
+			require.NoError(t, err)
+			require.Equal(t, []string{"2"}, toolx.MapSlice(result.Items, func(item d.Job) string { return item.Key }))
+			total, err := api.SearchJobsTotal(t.Context(), query)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, total)
+			require.EqualValues(t, 6, definitionCalls.Load())
+			require.EqualValues(t, 2, jobCalls.Load())
+		})
+	}
+}
+
+// TestJobProcessScopeInstanceDiscovery preserves every native instance predicate,
+// traverses sparse and duplicate pages, then intersects only the retained instance keys.
+func TestJobProcessScopeInstanceDiscovery(t *testing.T) {
+	for _, version := range []toolx.CamundaVersion{toolx.V88, toolx.V89, toolx.V810} {
+		t.Run(string(version), func(t *testing.T) {
+			var instanceCalls, jobCalls atomic.Int32
+			const date = "2026-01-02T00:00:00Z"
+			filter := d.ProcessInstanceFilter{
+				BpmnProcessId: "order", ProcessVersion: 3, ProcessVersionTag: "stable", State: d.StateActive,
+				ParentKey: "11", StartDateAfter: date, EndDateBefore: date, HasIncident: toolx.Ptr(true),
+				VariableFilters: d.ProcessInstanceVariableFilterSet{Clauses: []d.ProcessInstanceVariableFilterClause{
+					{Name: "payment", Operator: d.ProcessInstanceVariableFilterOperatorLike, Value: "due*"},
+				}},
+			}
+			if version == toolx.V810 {
+				filter.BusinessId = toolx.Ptr(" literal,.* ")
+				filter.State = d.StateSuspended
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("unexpected method %s", r.Method)
+					http.Error(w, "unexpected method", 500)
+					return
+				}
+				var body struct {
+					Filter map[string]any
+					Page   struct {
+						Limit int32
+						After string
+					}
+				}
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+					http.Error(w, "bad request", 400)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/process-instances/search":
+					instanceCalls.Add(1)
+					assert.EqualValues(t, 1000, body.Page.Limit)
+					want := map[string]any{
+						"processDefinitionId": "order", "processDefinitionVersion": float64(3), "processDefinitionVersionTag": "stable",
+						"tenantId": "tenant", "state": string(filter.State), "parentProcessInstanceKey": "11", "hasIncident": true,
+						"startDate": map[string]any{"$gte": date}, "endDate": map[string]any{"$lte": date, "$exists": true},
+						"variables": []any{map[string]any{"name": "payment", "value": map[string]any{"$like": "due*"}}},
+					}
+					if filter.BusinessId != nil {
+						want["businessId"] = *filter.BusinessId
+					}
+					assert.Equal(t, want, body.Filter)
+					switch body.Page.After {
+					case "":
+						fmt.Fprint(w, `{"items":[
+							{"processInstanceKey":"10","parentProcessInstanceKey":"11","tenantId":"tenant","hasIncident":true},
+							{"processInstanceKey":"12","tenantId":"tenant","hasIncident":true},
+							{"processInstanceKey":"20","parentProcessInstanceKey":"11","tenantId":"outside","hasIncident":true}
+						],"page":{"totalItems":4,"endCursor":"instances-a"}}`)
+					case "instances-a":
+						fmt.Fprint(w, `{"items":[],"page":{"totalItems":4,"endCursor":"instances-b"}}`)
+					case "instances-b":
+						fmt.Fprint(w, `{"items":[
+							{"processInstanceKey":"10","parentProcessInstanceKey":"11","tenantId":"tenant","hasIncident":true},
+							{"processInstanceKey":"2","parentProcessInstanceKey":"11","tenantId":"tenant","hasIncident":true}
+						],"page":{"totalItems":4}}`)
+					default:
+						t.Errorf("unexpected instance cursor %q", body.Page.After)
+						http.Error(w, "unexpected cursor", 500)
+					}
+				case "/jobs/search":
+					jobCalls.Add(1)
+					assert.EqualValues(t, 3, instanceCalls.Load())
+					assert.Equal(t, map[string]any{
+						"processDefinitionId": "order", "processInstanceKey": map[string]any{"$in": []any{"2", "10"}},
+						"type": "work", "tenantId": "tenant",
+					}, body.Filter)
+					fmt.Fprint(w, `{"items":[
+						{"jobKey":"1","processDefinitionId":"order","processInstanceKey":"20","type":"work","tenantId":"tenant"},
+						{"jobKey":"2","processDefinitionId":"order","processInstanceKey":"2","type":"work","tenantId":"tenant"},
+						{"jobKey":"3","processDefinitionId":"other","processInstanceKey":"10","type":"work","tenantId":"tenant"},
+						{"jobKey":"4","processDefinitionId":"order","processInstanceKey":"10","type":"work","tenantId":"tenant"}
+					],"page":{"totalItems":4}}`)
+				default:
+					t.Errorf("unexpected endpoint %s", r.URL.Path)
+					http.Error(w, "unexpected endpoint", 500)
+				}
+			}))
+			defer server.Close()
+			cfg := testConfig()
+			cfg.App.Tenant = "tenant"
+			cfg.App.CamundaVersion = version
+			cfg.APIs.Camunda.BaseURL = server.URL
+			raw, err := job.New(cfg, server.Client(), nil)
+			require.NoError(t, err)
+			instances, err := processinstance.New(cfg, server.Client(), nil)
+			require.NoError(t, err)
+			api := job.NewWithProcessScope(raw, unusedDefinitionScopePort{}, instances, unusedIncidentScopePort{}, cfg)
+			result, err := api.SearchJobs(t.Context(), d.JobSearchQuery{Type: "work", BatchSize: 4, ProcessScope: &d.ProcessScopeRequest{
+				Search: &d.ProcessScopeSearch{Filter: filter, LocalFilters: d.ProcessInstanceSearchLocalFilters{ChildrenOnly: true, IncidentsOnly: true}},
+			}}, services.WithIgnoreTenant())
+			require.NoError(t, err)
+			require.Equal(t, []string{"2", "4"}, toolx.MapSlice(result.Items, func(item d.Job) string { return item.Key }))
+			require.EqualValues(t, 3, instanceCalls.Load())
+			require.EqualValues(t, 1, jobCalls.Load())
+		})
+	}
+}

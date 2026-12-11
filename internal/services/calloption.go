@@ -73,6 +73,9 @@ type CallCfg struct {
 	IncidentErrorMessage                    string
 	AffectedProcessInstanceCount            int
 	Progress                                func(d.OpsProgressEvent)
+
+	// RequireExplicitProcessInstanceContinuation makes adapters preserve unproven discovery metadata.
+	RequireExplicitProcessInstanceContinuation bool
 }
 
 func ApplyCallOptions(opts []CallOption) *CallCfg {

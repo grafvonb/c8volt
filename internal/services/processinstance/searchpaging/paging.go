@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	d "github.com/grafvonb/c8volt/internal/domain"
@@ -24,6 +25,11 @@ func Walk(ctx context.Context, api API, request d.ProcessInstanceSearchRequest, 
 	req := request.Page
 	if req.From < 0 {
 		return d.ProcessInstanceSearchCompletionIncomplete, fmt.Errorf("%w: search offset cannot be negative", d.ErrValidation)
+	}
+	if request.RequireExplicitContinuation {
+		opts = append(slices.Clone(opts), func(cfg *services.CallCfg) {
+			cfg.RequireExplicitProcessInstanceContinuation = true
+		})
 	}
 	seen := make(map[string]struct{})
 	if req.After != "" {
@@ -66,7 +72,13 @@ func Walk(ctx context.Context, api API, request d.ProcessInstanceSearchRequest, 
 		for _, item := range page.Items {
 			rawKeys[item.Key] = struct{}{}
 		}
-		exhausted, err := Exhausted(page, int64(request.Page.From)+int64(len(rawKeys)))
+		observed := int64(request.Page.From) + int64(len(rawKeys))
+		if request.RequireExplicitContinuation {
+			if err := validateExplicitContinuation(page, observed); err != nil {
+				return d.ProcessInstanceSearchCompletionIncomplete, err
+			}
+		}
+		exhausted, err := Exhausted(page, observed)
 		if err != nil {
 			return d.ProcessInstanceSearchCompletionIncomplete, err
 		}
@@ -105,11 +117,29 @@ func Walk(ctx context.Context, api API, request d.ProcessInstanceSearchRequest, 
 		if exhausted {
 			return d.ProcessInstanceSearchCompletionExhausted, nil
 		}
-		req, err = Advance(req, page.EndCursor, rawCount, seen)
+		req, err = advancePage(req, page.EndCursor, rawCount, seen, request.RequireExplicitContinuation)
 		if err != nil {
 			return d.ProcessInstanceSearchCompletionIncomplete, err
 		}
 	}
+}
+
+// validateExplicitContinuation requires proof before a dependent search can use these keys as membership.
+func validateExplicitContinuation(page d.ProcessInstancePage, observed int64) error {
+	if page.OverflowState == d.ProcessInstanceOverflowStateIndeterminate {
+		return MalformedMetadata("indeterminate continuation state")
+	}
+	if page.OverflowState == d.ProcessInstanceOverflowStateHasMore && page.EndCursor == "" &&
+		(page.Request.After != "" || len(page.Items) == 0) {
+		return MalformedMetadata("missing continuation progress")
+	}
+	if total := page.ReportedTotal; total != nil && page.OverflowState == d.ProcessInstanceOverflowStateNoMore {
+		if (total.Kind == d.ProcessInstanceReportedTotalKindExact && observed != total.Count) ||
+			(total.Kind == d.ProcessInstanceReportedTotalKindLowerBound && observed <= total.Count) {
+			return MalformedMetadata("terminal page contradicts reported total")
+		}
+	}
+	return nil
 }
 
 // ValidatePage rejects unknown and contradictory facts without exposing cursors in errors.
@@ -169,12 +199,17 @@ func Exhausted(page d.ProcessInstancePage, observed int64) (bool, error) {
 
 // Advance guards cursor cycles and int32 offsets, including sparse raw pages.
 func Advance(current d.ProcessInstancePageRequest, cursor string, rawCount int, seen map[string]struct{}) (d.ProcessInstancePageRequest, error) {
+	return advancePage(current, cursor, rawCount, seen, false)
+}
+
+// advancePage keeps a sparse cursor's raw position for discovery that requires explicit proof.
+func advancePage(current d.ProcessInstancePageRequest, cursor string, rawCount int, seen map[string]struct{}, requireExplicit bool) (d.ProcessInstancePageRequest, error) {
 	advance := int64(rawCount)
-	if advance == 0 {
+	if advance == 0 && (cursor == "" || !requireExplicit) {
 		advance = int64(current.Size)
 	}
 	position := int64(current.From) + advance
-	if advance <= 0 || position > math.MaxInt32 {
+	if advance < 0 || (advance == 0 && (cursor == "" || !requireExplicit)) || position > math.MaxInt32 {
 		return current, MalformedMetadata("offset overflow or no progress")
 	}
 	if cursor != "" {
@@ -183,7 +218,8 @@ func Advance(current d.ProcessInstancePageRequest, cursor string, rawCount int, 
 		}
 		seen[cursor] = struct{}{}
 	}
-	return d.ProcessInstancePageRequest{From: int32(position), Size: current.Size, After: cursor}, nil
+	current.From, current.After = int32(position), cursor
+	return current, nil
 }
 
 // DistinctItems keeps the first matching observation in backend order.

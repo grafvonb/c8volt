@@ -13,27 +13,23 @@ import (
 	"github.com/grafvonb/c8volt/toolx"
 )
 
-// compileSearch selects the native constraints before handing a query to the raw job adapter.
-func (s *processScopedJobs) compileSearch(query d.JobSearchQuery) (d.JobSearchQuery, error) {
-	scope, err := compileJobProcessScope(query, s.tenant, s.version)
+// compileSearch resolves required upstream membership before the raw job adapter can run.
+func (s *processScopedJobs) compileSearch(ctx context.Context, query d.JobSearchQuery, opts ...services.CallOption) (d.JobSearchQuery, error) {
+	scope, err := s.resolveJobProcessScope(ctx, query, opts...)
 	if err != nil {
 		return query, err
 	}
 	query.ProcessScope = nil
 	query.CompiledScope = scope
-	if scope == nil {
-		return query, nil
+	if scope != nil {
+		query.SortByKey = true
 	}
-	if scope.Strategy != d.JobScopeNative {
-		return query, fmt.Errorf("%w: job process scope requires unresolved %s discovery", d.ErrUnsupported, scope.Strategy)
-	}
-	query.SortByKey = true
 	return query, nil
 }
 
 // SearchJobs uses the same native scoped traversal as visitor-driven reads.
 func (s *processScopedJobs) SearchJobs(ctx context.Context, query d.JobSearchQuery, opts ...services.CallOption) (d.JobSearchResult, error) {
-	compiled, err := s.compileSearch(query)
+	compiled, err := s.compileSearch(ctx, query, opts...)
 	if err != nil {
 		return d.JobSearchResult{}, err
 	}
@@ -46,7 +42,7 @@ func (s *processScopedJobs) SearchJobs(ctx context.Context, query d.JobSearchQue
 
 // SearchJobsPages preserves backend advancement and exposes selected pages to the caller.
 func (s *processScopedJobs) SearchJobsPages(ctx context.Context, query d.JobSearchQuery, visitor d.JobSearchPageVisitor, opts ...services.CallOption) (d.JobSearchPagesResult, error) {
-	compiled, err := s.compileSearch(query)
+	compiled, err := s.compileSearch(ctx, query, opts...)
 	if err != nil {
 		return d.JobSearchPagesResult{}, err
 	}
@@ -58,9 +54,12 @@ func (s *processScopedJobs) SearchJobsPages(ctx context.Context, query d.JobSear
 
 // SearchJobsPage classifies a standalone page request while retaining the adapter's raw metadata.
 func (s *processScopedJobs) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, page d.JobPageRequest, opts ...services.CallOption) (d.JobSearchPage, error) {
-	compiled, err := s.compileSearch(query)
+	compiled, err := s.compileSearch(ctx, query, opts...)
 	if err != nil {
 		return d.JobSearchPage{}, err
+	}
+	if emptyResolvedJobScope(compiled.CompiledScope) {
+		return d.JobSearchPage{Items: []d.Job{}, Request: page, OverflowState: d.ProcessInstanceOverflowStateNoMore, NextFrom: page.From}, nil
 	}
 	raw, err := s.API.SearchJobsPage(ctx, compiled, page, opts...)
 	if err != nil || compiled.CompiledScope == nil {
@@ -73,7 +72,7 @@ func (s *processScopedJobs) SearchJobsPage(ctx context.Context, query d.JobSearc
 
 // SearchJobsTotal counts exhausted unique matches because raw totals precede defensive filters.
 func (s *processScopedJobs) SearchJobsTotal(ctx context.Context, query d.JobSearchQuery, opts ...services.CallOption) (int64, error) {
-	compiled, err := s.compileSearch(query)
+	compiled, err := s.compileSearch(ctx, query, opts...)
 	if err != nil {
 		return 0, err
 	}
@@ -90,8 +89,11 @@ func (s *processScopedJobs) SearchJobsTotal(ctx context.Context, query d.JobSear
 
 // searchScopedPages applies the cap to retained unique matches while the adapter owns all raw traversal.
 func (s *processScopedJobs) searchScopedPages(ctx context.Context, query d.JobSearchQuery, visitor d.JobSearchPageVisitor, opts ...services.CallOption) (d.JobSearchPagesResult, error) {
-	matcher := newScopedJobMatcher(query)
 	result := d.JobSearchPagesResult{Items: []d.Job{}, Limit: query.Limit}
+	if emptyResolvedJobScope(query.CompiledScope) {
+		return result, ctx.Err()
+	}
+	matcher := newScopedJobMatcher(query)
 	query.Limit = 0
 	_, err := s.API.SearchJobsPages(ctx, query, func(step d.JobSearchPageStep) (d.JobSearchPageAction, error) {
 		remaining := int32(0)
