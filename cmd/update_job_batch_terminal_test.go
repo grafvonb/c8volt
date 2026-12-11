@@ -361,22 +361,29 @@ func newBulkCompletionTerminalServer(t *testing.T, empty, partial bool) (*testx.
 // capture and returns redirected results without mixing them with control text.
 func runBulkCompletionTerminal(t *testing.T, args []string, destination string, redirect, stdin bool, exchanges []testx.CmdTerminalExchange) (string, string, error) {
 	t.Helper()
+	return runJobCommandTerminal(t, "update", args, destination, redirect, stdin, exchanges)
+}
+
+// runJobCommandTerminal captures result and error streams for a job command with genuine terminal stdin.
+func runJobCommandTerminal(t *testing.T, verb string, args []string, destination string, redirect, stdin bool, exchanges []testx.CmdTerminalExchange) (string, string, error) {
+	t.Helper()
 	encoded, err := json.Marshal(args)
 	require.NoError(t, err)
 	dir := t.TempDir()
 	env := map[string]string{
-		"C8VOLT_TERMINAL_BATCH_ARGS":        string(encoded),
-		"C8VOLT_TERMINAL_BATCH_DESTINATION": destination,
-		"C8VOLT_TERMINAL_BATCH_STDERR":      filepath.Join(dir, "stderr"),
+		"C8VOLT_TERMINAL_JOB_ARGS":        string(encoded),
+		"C8VOLT_TERMINAL_JOB_VERB":        verb,
+		"C8VOLT_TERMINAL_JOB_DESTINATION": destination,
+		"C8VOLT_TERMINAL_JOB_STDERR":      filepath.Join(dir, "stderr"),
 	}
 	if redirect {
-		env["C8VOLT_TERMINAL_BATCH_STDOUT"] = filepath.Join(dir, "stdout")
+		env["C8VOLT_TERMINAL_JOB_STDOUT"] = filepath.Join(dir, "stdout")
 	}
 	if stdin {
-		env["C8VOLT_TERMINAL_BATCH_STDIN"] = "1"
+		env["C8VOLT_TERMINAL_JOB_STDIN"] = "1"
 	}
 	result := testx.NewCmdTerminalRunner().Run(t, testx.CmdTerminalRunRequest{
-		ScopeTestName: "TestBulkCompletionTerminalProcess",
+		ScopeTestName: "TestJobCommandTerminalProcess",
 		Env:           env,
 		Exchanges:     exchanges,
 	})
@@ -384,43 +391,43 @@ func runBulkCompletionTerminal(t *testing.T, args []string, destination string, 
 		t.Skip(result.UnsupportedReason)
 	}
 	if destination != "" {
-		captured, err := os.ReadFile(env["C8VOLT_TERMINAL_BATCH_STDERR"])
+		captured, err := os.ReadFile(env["C8VOLT_TERMINAL_JOB_STDERR"])
 		require.NoError(t, err)
 		require.Equal(t, result.Stderr, string(captured), "all control text must use the effective command error writer")
 	}
 	stdout := result.Stdout
 	if redirect {
 		require.Empty(t, stdout, "results must go to the redirected file")
-		captured, err := os.ReadFile(env["C8VOLT_TERMINAL_BATCH_STDOUT"])
+		captured, err := os.ReadFile(env["C8VOLT_TERMINAL_JOB_STDOUT"])
 		require.NoError(t, err)
 		stdout = string(captured)
 	}
 	return stdout, result.Stderr, result.Err
 }
 
-// TestBulkCompletionTerminalProcess runs only as an isolated helper; real
+// TestJobCommandTerminalProcess runs only as an isolated helper; real
 // terminal stdin and nonterminal stdout are asserted, never mocked.
-func TestBulkCompletionTerminalProcess(t *testing.T) {
+func TestJobCommandTerminalProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" || os.Getenv(testx.CmdSubprocessNameEnv) != t.Name() {
 		return
 	}
 	require.True(t, term.IsTerminal(int(os.Stdin.Fd())))
 	require.False(t, term.IsTerminal(int(os.Stdout.Fd())))
 	var args []string
-	require.NoError(t, json.Unmarshal([]byte(os.Getenv("C8VOLT_TERMINAL_BATCH_ARGS")), &args))
+	require.NoError(t, json.Unmarshal([]byte(os.Getenv("C8VOLT_TERMINAL_JOB_ARGS")), &args))
 	root := Root()
 	root.SetOut(os.Stdout)
 	root.SetErr(nil)
-	if path := os.Getenv("C8VOLT_TERMINAL_BATCH_STDOUT"); path != "" {
+	if path := os.Getenv("C8VOLT_TERMINAL_JOB_STDOUT"); path != "" {
 		output, err := os.Create(path)
 		require.NoError(t, err)
 		defer output.Close()
 		root.SetOut(output)
 	}
-	command, _, err := root.Find([]string{"update", "job"})
+	command, _, err := root.Find([]string{os.Getenv("C8VOLT_TERMINAL_JOB_VERB"), "job"})
 	require.NoError(t, err)
-	if destination := os.Getenv("C8VOLT_TERMINAL_BATCH_DESTINATION"); destination != "" {
-		capture, err := os.Create(os.Getenv("C8VOLT_TERMINAL_BATCH_STDERR"))
+	if destination := os.Getenv("C8VOLT_TERMINAL_JOB_DESTINATION"); destination != "" {
+		capture, err := os.Create(os.Getenv("C8VOLT_TERMINAL_JOB_STDERR"))
 		require.NoError(t, err)
 		defer capture.Close()
 		writer := io.MultiWriter(os.Stderr, capture)
@@ -433,7 +440,7 @@ func TestBulkCompletionTerminalProcess(t *testing.T) {
 	}
 	// A test-only readiness marker allows canonical EOF without introducing
 	// product prompts or timing assumptions into empty stdin scenarios.
-	if os.Getenv("C8VOLT_TERMINAL_BATCH_STDIN") == "1" {
+	if os.Getenv("C8VOLT_TERMINAL_JOB_STDIN") == "1" {
 		fmt.Fprint(command.ErrOrStderr(), bulkCompletionTerminalReady)
 	}
 	root.SetArgs(args)

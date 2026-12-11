@@ -83,3 +83,33 @@ Started: 2026-12-11 06:41:57
 - The first full run caught a legacy cancel/delete empty-page regression. The scoped continuation option restored existing process-instance behavior, and the affected CLI regressions passed on rerun.
 - Focused job, definition, instance, facade and CLI regressions passed. The full isolated Go race suite passed across 87 packages. Formatting and whitespace checks passed.
 ---
+
+---
+## Iteration 3 - 2026-12-11 08:15
+**Work Unit**: User Story 1 (T003), completed. Expose process-scoped job inspection through the CLI.
+**Tasks Completed**:
+- [x] T003: Expose typed process scopes for `get job` with compatible result modes, diagnostics, paging and help.
+**Tasks Remaining in Work Unit**: 0 in User Story 1. T004 and T005 remain in later stories.
+**Commit**: This work-unit commit
+**Files Changed**:
+- README.md
+- cmd/cmd_views_job.go
+- cmd/cmd_views_job_logging.go
+- cmd/command_contract_test.go
+- cmd/get_job.go
+- cmd/get_job_search.go
+- cmd/get_job_test.go
+- cmd/get_processinstance_validation.go
+- cmd/job_process_scope.go
+- cmd/job_process_scope_test.go
+- cmd/update_job_batch_terminal_test.go
+- docs/cli/c8volt_get_job.md
+- docs/index.md
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+**Learnings**:
+- Separated job state, owning-instance state, definition selectors and exact instance-key sets. Isolated CLI tests verify native and upstream calls, version gates, unique caps and totals, and authoritative empty scopes.
+- Reviewed the failure path from adapter and facade classification to configured ERROR records or one JSON envelope with partial job rows. Tests proved plain and structured logger routing, both DEBUG activation paths with credential redaction, and prompt routing with terminal stdin and redirected stdout.
+- Focused CLI tests passed, including the final regression that keeps raw totals out of scoped progress. The full isolated race suite passed on the build preceding the progress fix. The final focused suite passed with race detection. Formatting, regenerated help and whitespace checks passed.
+---

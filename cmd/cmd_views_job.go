@@ -26,6 +26,13 @@ func jobsView(cmd *cobra.Command, result job.SearchResult) error {
 	return listOrJSONFlat(cmd, result, result.Items, pickMode(), flatRowJobWithTimezoneForMode(cmd), jobKey)
 }
 
+// jobSearchFailureView includes already observed rows in the single failure envelope.
+func jobSearchFailureView(cmd *cobra.Command, result job.SearchResult, err error) error {
+	envelope := resultEnvelopeForError(cmd, err)
+	envelope.Payload = result
+	return renderResultEnvelope(cmd, envelope)
+}
+
 // oneLineJobWithTimezoneForMode binds the current timezone display setting for
 // keyed job rendering.
 func oneLineJobWithTimezoneForMode(cmd *cobra.Command) func(job.Job) string {
