@@ -66,15 +66,27 @@ type CompletionFilter struct {
 	ListenerEventType  string `json:"listenerEventType,omitempty"`
 }
 
+// MatchesJob verifies search predicates against the observed job and discovery tenant.
+func (f CompletionFilter) MatchesJob(job Job, tenant string) bool {
+	return (tenant == "" || job.TenantId == tenant) &&
+		(f.State == "" || job.State == f.State) && (f.Type == "" || job.Type == f.Type) &&
+		(f.ProcessInstanceKey == "" || job.ProcessInstanceKey == f.ProcessInstanceKey) &&
+		(f.ElementInstanceKey == "" || job.ElementInstanceKey == f.ElementInstanceKey) &&
+		(f.ElementId == "" || job.ElementId == f.ElementId) && (f.Worker == "" || job.Worker == f.Worker) &&
+		(f.Retries == nil || job.Retries == *f.Retries) && (f.Kind == "" || job.Kind == f.Kind) &&
+		(f.ListenerEventType == "" || job.ListenerEventType == f.ListenerEventType)
+}
+
 // CompletionSelection records original input order and mutually exclusive keys
 // or predicates. Zero limit is uncapped; workers/options are not provenance.
 type CompletionSelection struct {
-	Mode      CompletionSelectionMode `json:"mode"`
-	Keys      []string                `json:"keys,omitempty"`
-	Filter    CompletionFilter        `json:"filter"`
-	BatchSize int32                   `json:"batchSize"`
-	Limit     int32                   `json:"limit"`
-	InputForm CompletionInputForm     `json:"inputForm"`
+	ProcessScope *ProcessScopeRequest    `json:"processScope,omitempty"`
+	Mode         CompletionSelectionMode `json:"mode"`
+	Keys         []string                `json:"keys,omitempty"`
+	Filter       CompletionFilter        `json:"filter"`
+	BatchSize    int32                   `json:"batchSize"`
+	Limit        int32                   `json:"limit"`
+	InputForm    CompletionInputForm     `json:"inputForm"`
 }
 
 // CompletionRequest combines selection with an optional completion payload.

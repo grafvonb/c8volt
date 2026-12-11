@@ -123,9 +123,9 @@ func fromDomainJob(result d.Job) Job {
 		Key:                result.Key,
 		State:              result.State,
 		Retries:            result.Retries,
-		CreationTime:       result.CreationTime,
-		EndTime:            result.EndTime,
-		Deadline:           result.Deadline,
+		CreationTime:       toolx.CopyPtr(result.CreationTime),
+		EndTime:            toolx.CopyPtr(result.EndTime),
+		Deadline:           toolx.CopyPtr(result.Deadline),
 		Type:               result.Type,
 		Worker:             result.Worker,
 		Kind:               result.Kind,
@@ -139,8 +139,10 @@ func fromDomainJob(result d.Job) Job {
 	}
 }
 
+// toDomainSearchRequest copies process provenance and forwards job search controls.
 func toDomainSearchRequest(request SearchRequest) d.JobSearchQuery {
 	return d.JobSearchQuery{
+		ProcessScope:       toDomainProcessScope(request.ProcessScope),
 		Key:                request.Key,
 		State:              request.State,
 		Type:               request.Type,
@@ -148,7 +150,7 @@ func toDomainSearchRequest(request SearchRequest) d.JobSearchQuery {
 		ElementInstanceKey: request.ElementInstanceKey,
 		ElementId:          request.ElementId,
 		Worker:             request.Worker,
-		Retries:            request.Retries,
+		Retries:            toolx.CopyPtr(request.Retries),
 		Kind:               request.Kind,
 		ListenerEventType:  request.ListenerEventType,
 		BatchSize:          request.BatchSize,

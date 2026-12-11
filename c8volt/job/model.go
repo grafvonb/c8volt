@@ -6,6 +6,7 @@ package job
 import (
 	"time"
 
+	"github.com/grafvonb/c8volt/c8volt/process"
 	d "github.com/grafvonb/c8volt/internal/domain"
 )
 
@@ -30,7 +31,21 @@ type Job struct {
 	TenantId           string     `json:"tenantId,omitempty"`
 }
 
+// ProcessScopeRequest selects explicit owning instances or process search criteria.
+type ProcessScopeRequest struct {
+	Keys   []string            `json:"keys,omitempty"`
+	Search *ProcessScopeSearch `json:"search,omitempty"`
+}
+
+// ProcessScopeSearch reuses process filters without adding discovery or paging controls.
+type ProcessScopeSearch struct {
+	Filter       process.ProcessInstanceFilter             `json:"filter"`
+	LocalFilters process.ProcessInstanceSearchLocalFilters `json:"localFilters"`
+}
+
+// SearchRequest combines job predicates, optional process criteria and job paging controls.
 type SearchRequest struct {
+	ProcessScope       *ProcessScopeRequest `json:"processScope,omitempty"`
 	Key                string
 	State              string
 	Type               string
@@ -49,8 +64,9 @@ func (r SearchRequest) HasKey() bool {
 	return r.Key != ""
 }
 
+// HasSearchFilters reports whether predicates accompany a search.
 func (r SearchRequest) HasSearchFilters() bool {
-	return r.State != "" ||
+	return r.ProcessScope != nil || r.State != "" ||
 		r.Type != "" ||
 		r.ProcessInstanceKey != "" ||
 		r.ElementInstanceKey != "" ||
@@ -339,12 +355,13 @@ type CompletionFilter struct {
 // CompletionSelection records original input order and mutually exclusive keys
 // or predicates. Zero limit is uncapped; workers/options are not provenance.
 type CompletionSelection struct {
-	Mode      CompletionSelectionMode `json:"mode"`
-	Keys      []string                `json:"keys,omitempty"`
-	Filter    CompletionFilter        `json:"filter"`
-	BatchSize int32                   `json:"batchSize"`
-	Limit     int32                   `json:"limit"`
-	InputForm CompletionInputForm     `json:"inputForm"`
+	ProcessScope *ProcessScopeRequest    `json:"processScope,omitempty"`
+	Mode         CompletionSelectionMode `json:"mode"`
+	Keys         []string                `json:"keys,omitempty"`
+	Filter       CompletionFilter        `json:"filter"`
+	BatchSize    int32                   `json:"batchSize"`
+	Limit        int32                   `json:"limit"`
+	InputForm    CompletionInputForm     `json:"inputForm"`
 }
 
 // CompletionRequest combines selection with an optional completion payload.

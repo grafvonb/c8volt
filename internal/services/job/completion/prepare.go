@@ -32,6 +32,7 @@ func Prepare(ctx context.Context, request d.CompletionRequest, tenant string, ba
 	if err := d.ValidateBusinessIDAssignment(batch.SetBusinessID); err != nil {
 		return batch, err
 	}
+	batch.Selection.ProcessScope = request.Selection.ProcessScope.Clone()
 	batch.Selection.Keys = slices.Clone(request.Selection.Keys)
 	batch.Selection.Filter.Retries = toolx.CopyPtr(request.Selection.Filter.Retries)
 	if err := ctx.Err(); err != nil {
@@ -69,6 +70,10 @@ func Prepare(ctx context.Context, request d.CompletionRequest, tenant string, ba
 // separate from the nine AND predicates. Empty stdin is a deliberate selection.
 func normalizeSelection(s *d.CompletionSelection) error {
 	invalid := func(detail string) error { return fmt.Errorf("%w: %s", d.ErrValidation, detail) }
+	// Scoped completion must use its own validated preparation path before it can submit jobs.
+	if s.ProcessScope != nil {
+		return invalid("process-scoped job completion is not yet supported")
+	}
 	if s.BatchSize < 0 || s.Limit < 0 {
 		return invalid("search controls must be non-negative")
 	}
@@ -169,14 +174,7 @@ func Matches(job d.Job, selection d.CompletionSelection, tenant string) bool {
 	if selection.Mode == d.CompletionSelectionExplicit {
 		return true
 	}
-	f := selection.Filter
-	return (tenant == "" || job.TenantId == tenant) &&
-		(f.State == "" || job.State == f.State) && (f.Type == "" || job.Type == f.Type) &&
-		(f.ProcessInstanceKey == "" || job.ProcessInstanceKey == f.ProcessInstanceKey) &&
-		(f.ElementInstanceKey == "" || job.ElementInstanceKey == f.ElementInstanceKey) &&
-		(f.ElementId == "" || job.ElementId == f.ElementId) && (f.Worker == "" || job.Worker == f.Worker) &&
-		(f.Retries == nil || job.Retries == *f.Retries) && (f.Kind == "" || job.Kind == f.Kind) &&
-		(f.ListenerEventType == "" || job.ListenerEventType == f.ListenerEventType)
+	return selection.Filter.MatchesJob(job, tenant)
 }
 
 // appendCandidate records only available context and validates payload before freezing membership.

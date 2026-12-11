@@ -8,6 +8,7 @@ import (
 
 	camundav89 "github.com/grafvonb/c8volt/internal/clients/camunda/v89/camunda"
 	d "github.com/grafvonb/c8volt/internal/domain"
+	"github.com/grafvonb/c8volt/toolx"
 )
 
 func newJobKeyEqFilterPtr(v string) (*camundav89.JobKeyFilterProperty, error) {
@@ -24,11 +25,14 @@ func newJobKeyEqFilterPtr(v string) (*camundav89.JobKeyFilterProperty, error) {
 // newJobSearchFilter builds the generated v8.9 job search filter from the
 // version-neutral query and discovery tenant, preserving explicit zero retries.
 func newJobSearchFilter(query d.JobSearchQuery, tenant string) (*camundav89.JobFilter, error) {
+	if err := query.ValidateProcessScopeTransport(); err != nil {
+		return nil, err
+	}
 	state, err := newJobStateEqFilterPtr(query.State)
 	if err != nil {
 		return nil, err
 	}
-	processInstanceKey, err := newProcessInstanceKeyEqFilterPtr(query.ProcessInstanceKey)
+	processInstanceKey, err := newJobProcessInstanceKeyFilter(query)
 	if err != nil {
 		return nil, err
 	}
@@ -64,18 +68,70 @@ func newJobSearchFilter(query d.JobSearchQuery, tenant string) (*camundav89.JobF
 	if err != nil {
 		return nil, err
 	}
+	var definitionID *camundav89.StringFilterProperty
+	var definitionKey *camundav89.ProcessDefinitionKeyFilterProperty
+	if scope := query.CompiledScope; scope != nil {
+		definitionID, err = newStringEqFilterPtr(scope.DefinitionID)
+		if err != nil {
+			return nil, err
+		}
+		definitionKey, err = newJobProcessDefinitionKeyFilter(scope)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &camundav89.JobFilter{
-		TenantId:           tenantID,
-		State:              state,
-		Type:               jobType,
-		ProcessInstanceKey: processInstanceKey,
-		ElementInstanceKey: elementInstanceKey,
-		ElementId:          elementID,
-		Worker:             worker,
-		Retries:            retries,
-		Kind:               kind,
-		ListenerEventType:  listenerEventType,
+		ProcessDefinitionId:  definitionID,
+		ProcessDefinitionKey: definitionKey,
+		TenantId:             tenantID,
+		State:                state,
+		Type:                 jobType,
+		ProcessInstanceKey:   processInstanceKey,
+		ElementInstanceKey:   elementInstanceKey,
+		ElementId:            elementID,
+		Worker:               worker,
+		Retries:              retries,
+		Kind:                 kind,
+		ListenerEventType:    listenerEventType,
 	}, nil
+}
+
+// newJobProcessInstanceKeyFilter preserves singular equality and encodes a multi-instance restriction.
+func newJobProcessInstanceKeyFilter(query d.JobSearchQuery) (*camundav89.ProcessInstanceKeyFilterProperty, error) {
+	if query.CompiledScope == nil || query.CompiledScope.InstanceKeys == nil {
+		return newProcessInstanceKeyEqFilterPtr(query.ProcessInstanceKey)
+	}
+	keys := query.CompiledScope.InstanceKeys
+	if len(keys) == 1 {
+		return newProcessInstanceKeyEqFilterPtr(keys[0])
+	}
+	values := toolx.MapSlice(keys, func(key string) camundav89.ProcessInstanceKey {
+		return camundav89.ProcessInstanceKey(key)
+	})
+	var filter camundav89.ProcessInstanceKeyFilterProperty
+	err := filter.FromAdvancedProcessInstanceKeyFilter(camundav89.AdvancedProcessInstanceKeyFilter{In: &values})
+	return &filter, err
+}
+
+// newJobProcessDefinitionKeyFilter maps direct or resolved definition keys to their generated filter.
+func newJobProcessDefinitionKeyFilter(scope *d.CompiledJobScope) (*camundav89.ProcessDefinitionKeyFilterProperty, error) {
+	key := scope.DefinitionKey
+	if len(scope.DefinitionKeys) == 1 {
+		key = scope.DefinitionKeys[0]
+	}
+	var filter camundav89.ProcessDefinitionKeyFilterProperty
+	if key != "" {
+		err := filter.FromProcessDefinitionKeyFilterProperty0(camundav89.ProcessDefinitionKey(key))
+		return &filter, err
+	}
+	if scope.DefinitionKeys == nil {
+		return nil, nil
+	}
+	values := toolx.MapSlice(scope.DefinitionKeys, func(key string) camundav89.ProcessDefinitionKey {
+		return camundav89.ProcessDefinitionKey(key)
+	})
+	err := filter.FromAdvancedProcessDefinitionKeyFilter(camundav89.AdvancedProcessDefinitionKeyFilter{In: &values})
+	return &filter, err
 }
 
 // newStringEqFilterPtr wraps a non-empty string as a generated equality filter.
@@ -173,22 +229,24 @@ func newSearchQueryPageRequest(from int32, limit int32) camundav89.SearchQueryPa
 
 func fromJobSearchResult(r camundav89.JobSearchResult) d.Job {
 	return d.Job{
-		Key:                string(r.JobKey),
-		State:              string(r.State),
-		Retries:            r.Retries,
-		CreationTime:       r.CreationTime,
-		EndTime:            r.EndTime,
-		Deadline:           r.Deadline,
-		Type:               r.Type,
-		Worker:             r.Worker,
-		Kind:               string(r.Kind),
-		ListenerEventType:  string(r.ListenerEventType),
-		ProcessInstanceKey: string(r.ProcessInstanceKey),
-		ElementInstanceKey: string(r.ElementInstanceKey),
-		ElementId:          elementIDValue(r.ElementId),
-		ErrorCode:          stringPtrValue(r.ErrorCode),
-		ErrorMessage:       stringPtrValue(r.ErrorMessage),
-		TenantId:           string(r.TenantId),
+		ProcessDefinitionId:  toolx.PtrIf(string(r.ProcessDefinitionId), ""),
+		ProcessDefinitionKey: toolx.PtrIf(string(r.ProcessDefinitionKey), ""),
+		Key:                  string(r.JobKey),
+		State:                string(r.State),
+		Retries:              r.Retries,
+		CreationTime:         r.CreationTime,
+		EndTime:              r.EndTime,
+		Deadline:             r.Deadline,
+		Type:                 r.Type,
+		Worker:               r.Worker,
+		Kind:                 string(r.Kind),
+		ListenerEventType:    string(r.ListenerEventType),
+		ProcessInstanceKey:   string(r.ProcessInstanceKey),
+		ElementInstanceKey:   string(r.ElementInstanceKey),
+		ElementId:            elementIDValue(r.ElementId),
+		ErrorCode:            stringPtrValue(r.ErrorCode),
+		ErrorMessage:         stringPtrValue(r.ErrorMessage),
+		TenantId:             string(r.TenantId),
 	}
 }
 

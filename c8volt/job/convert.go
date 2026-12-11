@@ -15,14 +15,14 @@ import (
 func toDomainCompletionSelection(s CompletionSelection) d.CompletionSelection {
 	filter := d.CompletionFilter(s.Filter)
 	filter.Retries = toolx.CopyPtr(s.Filter.Retries)
-	return d.CompletionSelection{Mode: d.CompletionSelectionMode(s.Mode), InputForm: d.CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
+	return d.CompletionSelection{ProcessScope: toDomainProcessScope(s.ProcessScope), Mode: d.CompletionSelectionMode(s.Mode), InputForm: d.CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
 }
 
 // fromDomainCompletionSelection isolates mutable input provenance from service-owned values.
 func fromDomainCompletionSelection(s d.CompletionSelection) CompletionSelection {
 	filter := CompletionFilter(s.Filter)
 	filter.Retries = toolx.CopyPtr(s.Filter.Retries)
-	return CompletionSelection{Mode: CompletionSelectionMode(s.Mode), InputForm: CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
+	return CompletionSelection{ProcessScope: fromDomainProcessScope(s.ProcessScope), Mode: CompletionSelectionMode(s.Mode), InputForm: CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
 }
 
 // toDomainCompletionRequest snapshots JSON-compatible payloads without shared nested maps or float coercion.

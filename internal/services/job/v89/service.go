@@ -203,7 +203,11 @@ func (s *Service) SearchJobsPages(ctx context.Context, query d.JobSearchQuery, v
 func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pageReq d.JobPageRequest, opts ...services.CallOption) (d.JobSearchPage, error) {
 	_ = services.ApplyCallOptions(opts)
 
-	filter, err := newJobSearchFilter(query, common.EffectiveTenant(s.cfg))
+	tenant := common.EffectiveTenant(s.cfg)
+	if scope := query.CompiledScope; scope != nil && scope.DiscoveryTenant != tenant {
+		return d.JobSearchPage{}, fmt.Errorf("%w: scoped job search tenant changed", d.ErrValidation)
+	}
+	filter, err := newJobSearchFilter(query, tenant)
 	if err != nil {
 		return d.JobSearchPage{}, err
 	}
@@ -249,7 +253,7 @@ func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pa
 		return d.JobSearchPage{}, fmt.Errorf("%w: incomplete job search: nonadvancing continuation", d.ErrMalformedResponse)
 	}
 	selected := fromJobSearchResults(items)
-	if tenant := common.EffectiveTenant(s.cfg); tenant != "" {
+	if tenant != "" {
 		scoped := make([]d.Job, 0, len(selected))
 		for _, item := range selected {
 			if item.TenantId == tenant {
