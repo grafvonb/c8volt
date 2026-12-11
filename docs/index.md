@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-25-g0e50d334-dirty`, commit `0e50d334`, built `2026-12-11T07:05:04Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-26-gdd14e79d-dirty`, commit `dd14e79d`, built `2026-12-11T07:27:18Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -80,16 +80,17 @@ c8volt update job --key <job-key> --set-retries 3 --dry-run
 c8volt resolve incident --key <incident-key> --dry-run
 ```
 
-Inspect jobs by process scope with [`get job`](./cli/c8volt_get_job).
+Inspect jobs by process scope with [`get job`](./cli/c8volt_get_job) and preview completion with [`update job --complete`](./cli/c8volt_update_job).
 
 ```bash
 c8volt get job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING
+c8volt update job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING --complete --dry-run
 c8volt get job --pi-key 2251799813711000,2251799813711001 --state created --keys-only
 ```
 
 Job and process filters combine with AND. Use `--state` for job state and `--pi-state` for instance state. An active instance can own a listener for the `CANCELING` event. Use `--pi-key` for explicit owning instances, or use process search filters such as `-b`, `--pd-key`, `--pi-state`, or variables. `--pd-version` and `--pd-version-tag` require `-b`. `--limit` caps matching jobs and `--total` counts them across pages. An exhausted empty scope returns an empty result. Incomplete discovery fails the command.
 
-Manual task-listener completion skips its handler. Job inspection and a later update select jobs independently, so the matching set can change.
+Manual task-listener completion skips its handler. Job inspection and a later update select jobs independently, so the matching set can change. An update finishes discovery and freezes process membership and selected job keys before confirmation. It rechecks each selected job before completion.
 
 [Inspect native user tasks](./cli/c8volt_get_user-task) and [assign or complete them](./cli/c8volt_update_user-task):
 

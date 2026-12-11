@@ -282,7 +282,7 @@ func jobCompletionConfirmationPrompt(batch job.PreparedCompletionBatch) string {
 		}
 		return fmt.Sprintf("You are about to complete %d explicitly selected job(s); %s. %s Do you want to proceed?", len(batch.Candidates), scope, consequence)
 	}
-	return fmt.Sprintf("You are about to complete %d selected job(s); %s; filters: %s. %s Do you want to proceed?", len(batch.Candidates), scope, jobCompletionFilterText(batch.Selection.Filter), consequence)
+	return fmt.Sprintf("You are about to complete %d selected job(s); %s; filters: %s. %s Do you want to proceed?", len(batch.Candidates), scope, jobCompletionSelectionText(batch.Selection), consequence)
 }
 
 // jobCompletionFilterText renders normalized AND predicates in stable CLI order.
@@ -295,6 +295,49 @@ func jobCompletionFilterText(filter job.CompletionFilter) string {
 	}
 	if filter.Retries != nil {
 		parts = append(parts, fmt.Sprintf("retries=%d", *filter.Retries))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// jobCompletionSelectionText identifies the supplied process predicates without listing resolved keys.
+func jobCompletionSelectionText(selection job.CompletionSelection) string {
+	jobFilters := jobCompletionFilterText(selection.Filter)
+	scope := selection.ProcessScope
+	if scope == nil {
+		return jobFilters
+	}
+	var parts []string
+	if jobFilters != "" {
+		parts = append(parts, jobFilters)
+	}
+	switch {
+	case len(scope.Keys) > 0:
+		parts = append(parts, fmt.Sprintf("process instance keys=%d", len(scope.Keys)))
+	case scope.Search != nil:
+		filter, local := scope.Search.Filter, scope.Search.LocalFilters
+		for _, pair := range [][2]string{{"bpmn-process-id", filter.BpmnProcessId},
+			{"pd-key", filter.ProcessDefinitionKey}, {"pd-version-tag", filter.ProcessVersionTag},
+			{"pi-state", filter.State.String()}, {"parent-key", filter.ParentKey}} {
+			if pair[1] != "" {
+				parts = append(parts, fmt.Sprintf("%s=%q", pair[0], pair[1]))
+			}
+		}
+		if filter.ProcessVersion != 0 {
+			parts = append(parts, fmt.Sprintf("pd-version=%d", filter.ProcessVersion))
+		}
+		for _, family := range []struct {
+			name   string
+			active bool
+		}{
+			{"business ID", filter.BusinessId != nil}, {"process dates", filter.StartDateBefore != "" || filter.StartDateAfter != "" || filter.EndDateBefore != "" || filter.EndDateAfter != ""},
+			{"process relationships", local.RootsOnly || local.ChildrenOnly || local.OrphanChildrenOnly},
+			{"process incidents", local.IncidentsOnly || local.DirectIncidentsOnly || local.NoIncidentsOnly},
+			{"process variables", len(filter.VariableFilters.Clauses) != 0},
+		} {
+			if family.active {
+				parts = append(parts, family.name)
+			}
+		}
 	}
 	return strings.Join(parts, "; ")
 }
@@ -326,7 +369,7 @@ func jobCompletionBatchView(cmd *cobra.Command, report job.CompletionBatchReport
 	if report.Selection.Mode == job.CompletionSelectionExplicit {
 		renderHumanLine(cmd, "selection: explicit keys")
 	} else {
-		renderHumanLine(cmd, "filters: %s", jobCompletionFilterText(report.Selection.Filter))
+		renderHumanLine(cmd, "filters: %s", jobCompletionSelectionText(report.Selection))
 	}
 	if ctx, ok := attachedTenantContext(cmd); ok {
 		for _, line := range tenantContextHumanLines(cmd, *ctx) {

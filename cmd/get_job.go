@@ -43,7 +43,10 @@ instance keys and cannot be combined with process search predicates.
 
 Use --retries 0 to find jobs with no retries remaining. --batch-size sets the
 job page size, --limit caps matching jobs, and --total counts all matches.
-An empty scope returns an empty result. Incomplete discovery fails the command.`,
+An empty scope returns an empty result. Incomplete discovery fails the command.
+
+Inspection and update discover jobs independently. Manual task-listener
+completion skips the listener's handler.`,
 	Example: `  c8volt get job --key <job-key>
   c8volt get job --state failed --retries 0 --limit 10
   c8volt get job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING

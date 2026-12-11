@@ -20,8 +20,9 @@ import (
 
 // ReadPorts is the read-only adapter boundary; preparation has no mutation capability.
 type ReadPorts struct {
-	Get    func(context.Context, string, ...services.CallOption) (d.Job, error)
-	Search func(context.Context, d.JobSearchQuery, d.JobPageRequest, ...services.CallOption) (d.JobSearchPage, error)
+	ResolveScope func(context.Context, d.JobSearchQuery, ...services.CallOption) (*d.CompiledJobScope, error)
+	Get          func(context.Context, string, ...services.CallOption) (d.Job, error)
+	Search       func(context.Context, d.JobSearchQuery, d.JobPageRequest, ...services.CallOption) (d.JobSearchPage, error)
 }
 
 // Prepare freezes complete, unique membership before any execution is possible.
@@ -49,10 +50,34 @@ func Prepare(ctx context.Context, request d.CompletionRequest, tenant string, ba
 		return batch, fmt.Errorf("%w: invalid completion variables: %v", d.ErrValidation, err)
 	}
 	batch.Variables = variables
+	var scope *d.CompiledJobScope
+	var facts map[string]d.JobCompletionScopeFacts
 	if batch.Selection.Mode == d.CompletionSelectionExplicit {
 		err = prepareExplicit(ctx, &batch, ports, opts...)
 	} else {
-		err = prepareSearch(ctx, &batch, backoff, ports, opts...)
+		if batch.Selection.ProcessScope != nil {
+			if ports.ResolveScope == nil {
+				return batch, fmt.Errorf("%w: process-scoped completion requires a scope resolver", d.ErrValidation)
+			}
+			scope, err = ports.ResolveScope(ctx, searchQuery(batch.Selection), opts...)
+			if err != nil {
+				return batch, err
+			}
+			if scope == nil {
+				batch.Selection.ProcessScope = nil
+				if err = normalizeSelection(&batch.Selection); err != nil {
+					return batch, err
+				}
+			} else if err = validateCompletionScope(scope, tenant); err != nil {
+				return batch, err
+			}
+			facts = make(map[string]d.JobCompletionScopeFacts)
+		}
+		if emptyCompletionScope(scope) {
+			batch.CompletionReason = d.CompletionReasonExhausted
+		} else {
+			err = prepareSearch(ctx, &batch, scope, facts, backoff, ports, opts...)
+		}
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -63,17 +88,16 @@ func Prepare(ctx context.Context, request d.CompletionRequest, tenant string, ba
 		return batch, err
 	}
 	batch.Status = d.CompletionPreparationComplete
+	if scope != nil {
+		batch.ScopeEvidence = d.NewJobCompletionScopeEvidence(scope, batch, facts)
+	}
 	return batch, nil
 }
 
-// normalizeSelection validates all explicit keys before reads and keeps controls
-// separate from the nine AND predicates. Empty stdin is a deliberate selection.
+// normalizeSelection validates completion input before reads and keeps controls
+// separate from predicates. Empty stdin is a deliberate selection.
 func normalizeSelection(s *d.CompletionSelection) error {
 	invalid := func(detail string) error { return fmt.Errorf("%w: %s", d.ErrValidation, detail) }
-	// Scoped completion must use its own validated preparation path before it can submit jobs.
-	if s.ProcessScope != nil {
-		return invalid("process-scoped job completion is not yet supported")
-	}
 	if s.BatchSize < 0 || s.Limit < 0 {
 		return invalid("search controls must be non-negative")
 	}
@@ -130,11 +154,14 @@ func normalizeSelection(s *d.CompletionSelection) error {
 			s.Keys[i] = canonicalKey(key)
 		}
 	case d.CompletionSelectionSearch:
+		if s.ProcessScope != nil && f.ProcessInstanceKey != "" {
+			return invalid("process scope conflicts with a singular process-instance key")
+		}
 		if len(s.Keys) > 0 {
 			return invalid("keys and filter selection are mutually exclusive")
 		}
 		if s.InputForm != d.CompletionInputFilters || !q.HasSearchFilters() {
-			return invalid("search completion requires job predicates")
+			return invalid("search completion requires job or process predicates")
 		}
 		if s.BatchSize == 0 {
 			s.BatchSize = consts.MaxPISearchSize
@@ -165,7 +192,7 @@ func canonicalKey(key string) string {
 // not in the adapter's raw-row limit handling.
 func searchQuery(s d.CompletionSelection) d.JobSearchQuery {
 	f := s.Filter
-	return d.JobSearchQuery{State: f.State, Type: f.Type, ProcessInstanceKey: f.ProcessInstanceKey, ElementInstanceKey: f.ElementInstanceKey, ElementId: f.ElementId, Worker: f.Worker, Retries: toolx.CopyPtr(f.Retries), Kind: f.Kind, ListenerEventType: f.ListenerEventType, BatchSize: s.BatchSize, SortByKey: true}
+	return d.JobSearchQuery{ProcessScope: s.ProcessScope, State: f.State, Type: f.Type, ProcessInstanceKey: f.ProcessInstanceKey, ElementInstanceKey: f.ElementInstanceKey, ElementId: f.ElementId, Worker: f.Worker, Retries: toolx.CopyPtr(f.Retries), Kind: f.Kind, ListenerEventType: f.ListenerEventType, BatchSize: s.BatchSize, SortByKey: true}
 }
 
 // Matches verifies all original predicates and named discovery tenant locally.
@@ -227,12 +254,14 @@ func prepareExplicit(ctx context.Context, batch *d.PreparedCompletionBatch, port
 
 // prepareSearch advances by raw evidence and bounds empty cursor runs. Deduplication
 // occurs only after scope matching, and every unique match consumes the target cap.
-func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, backoff config.BackoffConfig, ports ReadPorts, opts ...services.CallOption) error {
+func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, scope *d.CompiledJobScope, facts map[string]d.JobCompletionScopeFacts, backoff config.BackoffConfig, ports ReadPorts, opts ...services.CallOption) error {
 	if ports.Search == nil {
 		return fmt.Errorf("%w: missing job search port", d.ErrUnsupported)
 	}
 	_ = backoff.Normalize()
 	query := searchQuery(batch.Selection)
+	query.ProcessScope, query.CompiledScope = nil, scope
+	matcher := common.NewJobProcessScopeMatcher(scope)
 	request := d.JobPageRequest{Size: batch.Selection.BatchSize}
 	seen, cursors := map[string]bool{}, map[string]bool{}
 	pageCtx := ctx
@@ -301,8 +330,33 @@ func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, backof
 			pageCtx = ctx
 		}
 		for _, job := range page.Items {
-			if !Matches(job, batch.Selection, batch.DiscoveryTenant) || seen[job.Key] {
+			if !Matches(job, batch.Selection, batch.DiscoveryTenant) {
 				continue
+			}
+			matches, err := matcher.Matches(job)
+			if err != nil {
+				return err
+			}
+			if !matches {
+				continue
+			}
+			if scope != nil {
+				key, ok := d.CanonicalJobScopeKey(job.Key)
+				if !ok {
+					return incomplete("invalid scoped job key")
+				}
+				job.Key = key
+			}
+			if seen[job.Key] {
+				continue
+			}
+			if scope != nil {
+				owner, ok := d.CanonicalJobScopeKey(job.ProcessInstanceKey)
+				if !ok {
+					return incomplete("scoped job is missing a valid owning process instance")
+				}
+				job.ProcessInstanceKey = owner
+				facts[job.Key] = d.JobCompletionScopeFacts{Owner: owner, DefinitionID: toolx.CopyPtr(job.ProcessDefinitionId), DefinitionKey: toolx.CopyPtr(job.ProcessDefinitionKey)}
 			}
 			if err = appendCandidate(batch, job); err != nil {
 				return err

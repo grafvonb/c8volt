@@ -43,6 +43,18 @@ func (r CompletionBatchReport) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// UnmarshalJSON decodes public evidence and clears invocation-local approval.
+func (b *PreparedCompletionBatch) UnmarshalJSON(data []byte) error {
+	type wire PreparedCompletionBatch
+	out := wire(*b)
+	out.scopeEvidence = nil
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	*b = PreparedCompletionBatch(out)
+	return nil
+}
+
 // ExecuteJobCompletionBatch delegates all execution mechanics and retains the report on service failure.
 func (c *client) ExecuteJobCompletionBatch(ctx context.Context, batch PreparedCompletionBatch, wantedWorkers int, opts ...foptions.FacadeOption) (CompletionBatchReport, error) {
 	input, err := toDomainPreparedCompletionBatch(batch)

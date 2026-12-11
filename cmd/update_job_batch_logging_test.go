@@ -55,18 +55,21 @@ func TestBulkCompletionFailureSummaryBounds(t *testing.T) {
 // TestBulkCompletionDiagnosticLogging exercises real command failures and logger
 // configuration against a test-owned server, including terminal writer routing.
 func TestBulkCompletionDiagnosticLogging(t *testing.T) {
-	for _, version := range []string{"8.8", "8.9", "8.10", "8.10-assignment"} {
+	for _, version := range []string{"8.8", "8.9", "8.10", "8.10-assignment", "8.9-scope"} {
 		assignment := strings.HasSuffix(version, "-assignment")
-		version = strings.TrimSuffix(version, "-assignment")
+		scoped := strings.HasSuffix(version, "-scope")
+		scenario := version
+		version = strings.TrimSuffix(strings.TrimSuffix(version, "-assignment"), "-scope")
 		for _, format := range []string{"plain-time", "json"} {
 			for i, tc := range []struct {
-				name                                                                    string
-				flags                                                                   []string
-				configuredDebug, debug, json, quiet, partial, preparation, suppressExit bool
+				name                                                                          string
+				flags                                                                         []string
+				configuredDebug, debug, json, quiet, warn, partial, preparation, suppressExit bool
 			}{
 				{name: "normal"},
 				{name: "verbose", flags: []string{"--verbose"}},
 				{name: "quiet", flags: []string{"--quiet"}, quiet: true},
+				{name: "warn configuration", warn: true},
 				{name: "debug flag", flags: []string{"--debug"}, debug: true},
 				{name: "debug configuration", configuredDebug: true, debug: true},
 				{name: "quiet overrides debug", flags: []string{"--quiet", "--debug"}, configuredDebug: true, quiet: true},
@@ -77,7 +80,7 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 				{name: "preparation", preparation: true},
 				{name: "suppressed exit", flags: []string{"--no-err-codes"}, suppressExit: true},
 			} {
-				t.Run(version+"/"+format+"/"+tc.name, func(t *testing.T) {
+				t.Run(scenario+"/"+format+"/"+tc.name, func(t *testing.T) {
 					var writes, probes atomic.Int32
 					keys := []string{completionAcceptanceKey(0), completionAcceptanceKey(1), completionAcceptanceKey(2), completionAcceptanceKey(3)}
 					server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +99,9 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 							if key, ok := body.Filter["jobKey"].(string); ok {
 								fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, bulkCompletionRow(key, "CREATED"))
 								return
+							}
+							if scoped {
+								require.Equal(t, map[string]any{"$in": []any{"2251799813711000", "2251799813711002"}}, body.Filter["processInstanceKey"])
 							}
 							rows := []string{}
 							for _, key := range keys {
@@ -122,6 +128,9 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 					if tc.configuredDebug {
 						level = "debug"
 					}
+					if tc.warn {
+						level = "warn"
+					}
 					file, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0600)
 					require.NoError(t, err)
 					_, err = fmt.Fprintf(file, "log:\n  level: %s\n  format: %s\n", level, format)
@@ -130,6 +139,9 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 					args := []string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete", "--set-vars", `{}`, "--kind", "TASK_LISTENER", "--auto-confirm"}
 					if assignment {
 						args = append(args, "--set-bid", "ORDER-123")
+					}
+					if scoped {
+						args = append(args, "--pi-key", "2251799813711000,2251799813711002")
 					}
 					args = append(args, tc.flags...)
 					destination := "inherited"
@@ -197,7 +209,7 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 							require.NotContains(t, strings.Join(errors, "\n"), key, "aggregate errors must not leak per-key diagnostics")
 						}
 						require.Empty(t, stdout)
-						if tc.quiet {
+						if tc.quiet || tc.warn {
 							require.Empty(t, infos)
 						} else if !tc.preparation {
 							require.Contains(t, strings.Join(infos, "\n"), fmt.Sprintf("outcome: failed; accepted %d; observed completed 0; unsatisfied %d; not started 0", accepted, failed))
@@ -275,13 +287,14 @@ func assertBulkCompletionHumanLogs(t *testing.T, stdout, stderr string) (string,
 // and verbose rows; logger format/level and destination cannot be bypassed.
 func TestBulkCompletionSummaryLogging(t *testing.T) {
 	for _, assignment := range []bool{false, true} {
-		t.Run(fmt.Sprint("assignment=", assignment), func(t *testing.T) { testBulkCompletionSummaryLogging(t, assignment) })
+		t.Run(fmt.Sprint("assignment=", assignment), func(t *testing.T) { testBulkCompletionSummaryLogging(t, assignment, false) })
 	}
+	t.Run("scoped", func(t *testing.T) { testBulkCompletionSummaryLogging(t, false, true) })
 }
 
 // testBulkCompletionSummaryLogging shares the full logger matrix for both payloads.
 // Empty canonical variables retain the existing listener payload restriction.
-func testBulkCompletionSummaryLogging(t *testing.T, assignment bool) {
+func testBulkCompletionSummaryLogging(t *testing.T, assignment, scoped bool) {
 	for _, format := range []string{"plain-time", "json"} {
 		for _, level := range []string{"info", "warn"} {
 			for _, flags := range [][]string{nil, {"--dry-run"}, {"--verbose"}, {"--quiet"}, {"--json"}, {"--quiet", "--json"}} {
@@ -296,6 +309,9 @@ func testBulkCompletionSummaryLogging(t *testing.T, assignment bool) {
 					args := []string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete", "--set-vars", `{}`, "--type", "cleanup", "--auto-confirm"}
 					if assignment {
 						args = append(args, "--set-bid", "ORDER-123")
+					}
+					if scoped {
+						args = append(args, "--pi-key", "2251799813711000,2251799813711002")
 					}
 					args = append(args, flags...)
 					destination := "configured"

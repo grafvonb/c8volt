@@ -147,7 +147,7 @@ func TestJobProcessScopeRequiredFacts(t *testing.T) {
 		{name: "absent instance", definition: toolx.Ptr("9007199254740993"), malformed: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			matched, err := matcher.matchesProcessScope(d.Job{ProcessDefinitionKey: tt.definition, ProcessInstanceKey: tt.instance})
+			matched, err := matcher.processScope.Matches(d.Job{ProcessDefinitionKey: tt.definition, ProcessInstanceKey: tt.instance})
 			if tt.malformed {
 				require.ErrorIs(t, err, d.ErrMalformedResponse)
 			} else {
@@ -202,7 +202,7 @@ func TestJobProcessScopeInstanceProof(t *testing.T) {
 	require.Equal(t, []string{"9007199254740993"}, scope.InstanceKeys)
 }
 
-// TestJobProcessScopeFailsClosedAfterPriorMatches prevents any job query after a discovery or predicate failure.
+// TestJobProcessScopeFailsClosedAfterPriorMatches blocks read and completion job discovery after upstream failures.
 func TestJobProcessScopeFailsClosedAfterPriorMatches(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -294,8 +294,34 @@ func TestJobProcessScopeFailsClosedAfterPriorMatches(t *testing.T) {
 			require.Empty(t, result.Items)
 			require.Zero(t, result.Pages)
 			require.Equal(t, 2, calls)
+
+			ctx, cancel = context.WithCancel(t.Context())
+			defer cancel()
+			calls = 0
+			api.API = scopeCompletionSearchGuard{t: t}
+			batch, err := api.PrepareJobCompletionBatch(ctx, d.CompletionRequest{Selection: d.CompletionSelection{
+				Mode: d.CompletionSelectionSearch, InputForm: d.CompletionInputFilters,
+				ProcessScope: &d.ProcessScopeRequest{Search: &search},
+			}})
+			require.ErrorIs(t, err, tt.want)
+			require.Equal(t, d.CompletionPreparationIncomplete, batch.Status)
+			require.Empty(t, batch.Candidates)
+			require.Zero(t, batch.PageCount)
+			require.Equal(t, 2, calls)
 		})
 	}
+}
+
+// scopeCompletionSearchGuard rejects any job search before upstream discovery completes.
+type scopeCompletionSearchGuard struct {
+	API
+	t *testing.T
+}
+
+// SearchJobsPage fails immediately if incomplete upstream discovery reaches transport.
+func (s scopeCompletionSearchGuard) SearchJobsPage(context.Context, d.JobSearchQuery, d.JobPageRequest, ...services.CallOption) (d.JobSearchPage, error) {
+	s.t.Fatal("completion searched jobs after incomplete process selection")
+	return d.JobSearchPage{}, nil
 }
 
 // scopeInstanceTestPort permits only the discovery operations selected by the test.

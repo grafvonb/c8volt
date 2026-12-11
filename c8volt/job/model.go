@@ -414,6 +414,7 @@ type CompletionCandidate struct {
 // PreparedCompletionBatch is an immutable in-memory selection, not an authorization
 // token or transactional snapshot. Incomplete candidates are diagnostic only.
 type PreparedCompletionBatch struct {
+	scopeEvidence *d.JobCompletionScopeEvidence
 	// SetBusinessID is optional assignment intent, independent of observed identity.
 	SetBusinessID    *string                     `json:"requestedBusinessId,omitempty"`
 	Selection        CompletionSelection         `json:"selection"`

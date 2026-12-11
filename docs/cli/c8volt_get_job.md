@@ -22,6 +22,9 @@ Use --retries 0 to find jobs with no retries remaining. --batch-size sets the
 job page size, --limit caps matching jobs, and --total counts all matches.
 An empty scope returns an empty result. Incomplete discovery fails the command.
 
+Inspection and update discover jobs independently. Manual task-listener
+completion skips the listener's handler.
+
 ```
 c8volt get job [flags]
 ```

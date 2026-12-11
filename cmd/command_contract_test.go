@@ -1450,6 +1450,14 @@ func TestCommandCapabilityForCommand_GetAndUpdateJobContract(t *testing.T) {
 	require.Contains(t, updateCapability.OutputModes, OutputModeContract{Name: "json", Supported: true, MachinePreferred: true})
 	require.NotContains(t, updateCapability.OutputModes, OutputModeContract{Name: "keys-only", Supported: true})
 
+	for _, flag := range getCapability.Flags {
+		if registered := getJobCmd.Flags().Lookup(flag.Name); registered != nil {
+			if _, scoped := registered.Annotations[jobProcessScopeFlag]; scoped {
+				require.Contains(t, updateCapability.Flags, flag)
+			}
+		}
+	}
+
 	require.Contains(t, updateCapability.Flags, FlagContract{
 		Name:        "key",
 		Shorthand:   "k",

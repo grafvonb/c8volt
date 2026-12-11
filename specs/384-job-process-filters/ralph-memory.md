@@ -5,7 +5,7 @@ Started: 2026-12-11T05:41:56Z
 
 ## Codebase Patterns
 
-- `c8volt.New` composes raw jobs with the existing definition, instance and incident services through `job.NewWithProcessScope`. The process-scope coordinator overrides the four read methods. Other calls delegate through the embedded raw API.
+- `c8volt.New` composes raw jobs with the existing definition, instance and incident services through `job.NewWithProcessScope`. The process-scope coordinator overrides the four read methods and scoped completion preparation. Other calls delegate through the embedded raw API.
 - `compileJobProcessScope` is pure. A nil result delegates legacy behavior. Native routes capture copied input and effective tenant without touching upstream ports. Mixed version/tag with instance predicates selects the instance route and retains native definition constraints.
 - The scoped reader wraps the versioned raw page visitor without a raw cap. Keep raw counters/cursors and the adapter's numeric `jobKey ASC` ordering. Apply tenant, job, native and membership checks before unique selected counts/caps. Preserve prior selected pages on a later failure.
 - Versioned converters map definition ID/key and definition/instance sets. A one-key set uses equality. A nil set is absent, while a non-nil empty set must never reach transport. Definition facts stay out of public result JSON and 8.10 nullable facts remain absent.
@@ -15,8 +15,8 @@ Started: 2026-12-11T05:41:56Z
 
 ## Decisions
 
-- The public job API and `get job` support native, definition and instance scope reads and counts. Scoped completion still has the temporary guard.
-- The existing completion normalization guard rejects any non-nil scope before I/O. T004 replaces it as part of wiring scoped preparation and execution.
+- The public job API and both job commands share the native, definition and instance routes. Scoped completion passes the shared resolver and versioned job-page port into the existing preparation runner. Raw adapter preparation requires a resolver for scoped inputs. Versioned execution keeps one-shot submission and reconciliation.
+- Preparation freezes copied scope provenance, counts, candidate owners and native facts in a private attachment. Only exhausted empty upstream membership permits zero job pages. Execution validates the attachment before I/O and checks selected jobs against frozen membership and owners. Process predicates and version/tag metadata are evaluated during preparation.
 - Upstream lookups pin the same configured tenant as scoped job search and omit statistics enrichment. Scoped instance discovery excludes foreign-tenant observations before running local incident and orphan predicates.
 
 ## Gotchas
@@ -41,5 +41,4 @@ Started: 2026-12-11T05:41:56Z
 
 ## Current Handoff
 
-- Recheck dependencies in `tasks.md`. T004 in User Story 2 is ready after T003. Reuse the command-local scope parser for `update job --complete` and preserve legacy single-instance equality. Replace the temporary scoped completion guard only with validated preparation and execution of frozen membership.
-- T005 depends on T004 and owns the expanded cross-command acceptance matrix.
+- Recheck dependencies in `tasks.md`. T005 is ready after T004 and is the only remaining task. Expand cross-command acceptance across routes, output modes, versions and scale, then run the clean repository race suite and record actual coverage in `quickstart.md`.

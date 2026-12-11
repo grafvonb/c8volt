@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -110,15 +111,36 @@ func TestJobProcessScopeNativeSearch(t *testing.T) {
 	}
 }
 
-// TestJobProcessScopeCompletionGuard rejects scoped preparation and edited execution plans before any I/O.
-func TestJobProcessScopeCompletionGuard(t *testing.T) {
+// TestJobProcessScopeCompletionNative proves preparation and execution use only job endpoints.
+func TestJobProcessScopeCompletionNative(t *testing.T) {
 	for _, version := range []toolx.CamundaVersion{toolx.V88, toolx.V89, toolx.V810} {
 		t.Run(string(version), func(t *testing.T) {
 			var calls atomic.Int32
+			row := `{"jobKey":"1","processDefinitionId":"order","processDefinitionKey":"2","processInstanceKey":"3","state":"CREATED"}`
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-				http.Error(w, "unexpected request", 500)
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "POST /jobs/search":
+					var body struct{ Filter map[string]any }
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode job search: %v", err)
+					}
+					if calls.Load() == 1 && body.Filter["processDefinitionId"] != "order" ||
+						calls.Load() != 1 && body.Filter["jobKey"] != "1" {
+						t.Errorf("wrong job filter: %v", body.Filter)
+					}
+					observed := row
+					if calls.Load() == 2 {
+						observed = strings.Replace(row, `"order"`, `"drifted"`, 1)
+					}
+					_, _ = w.Write([]byte(`{"items":[` + observed + `],"page":{"totalItems":1}}`))
+				case "POST /jobs/1/completion":
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected request", 500)
+				}
 			}))
 			defer server.Close()
 			cfg := testConfig()
@@ -126,27 +148,33 @@ func TestJobProcessScopeCompletionGuard(t *testing.T) {
 			cfg.APIs.Camunda.BaseURL = server.URL
 			raw, err := job.New(cfg, server.Client(), nil)
 			require.NoError(t, err)
-			for _, api := range []job.API{raw, job.NewWithProcessScope(raw, nil, nil, nil, cfg)} {
-				for _, scope := range []*d.ProcessScopeRequest{
-					{Keys: []string{"9007199254740993"}},
-					{Search: &d.ProcessScopeSearch{Filter: d.ProcessInstanceFilter{BpmnProcessId: "order"}}},
-					{Search: &d.ProcessScopeSearch{Filter: d.ProcessInstanceFilter{State: d.StateAll}}},
-					{},
-				} {
-					selection := d.CompletionSelection{Mode: d.CompletionSelectionSearch, InputForm: d.CompletionInputFilters,
-						Filter: d.CompletionFilter{Type: "work"}, ProcessScope: scope}
-					batch, err := api.PrepareJobCompletionBatch(t.Context(), d.CompletionRequest{Selection: selection})
-					require.ErrorIs(t, err, d.ErrValidation)
-					require.Equal(t, d.CompletionPreparationIncomplete, batch.Status)
-
-					batch = d.PreparedCompletionBatch{Selection: selection, Status: d.CompletionPreparationComplete,
-						CompletionReason: d.CompletionReasonExhausted, PageCount: 1, ObservedCount: 1,
-						TenantIDs: []string{""}, Candidates: []d.CompletionCandidate{{Key: "1", Type: "work"}}}
-					_, err = api.ExecuteJobCompletionBatch(t.Context(), batch, 1)
-					require.ErrorIs(t, err, d.ErrValidation)
-				}
-			}
+			api := job.NewWithProcessScope(raw, nil, nil, nil, cfg)
+			filter := &d.ProcessScopeSearch{Filter: d.ProcessInstanceFilter{BpmnProcessId: "order"}}
+			request := d.CompletionRequest{Selection: d.CompletionSelection{
+				Mode: d.CompletionSelectionSearch, InputForm: d.CompletionInputFilters,
+				ProcessScope: &d.ProcessScopeRequest{Search: filter},
+			}}
+			_, err = raw.PrepareJobCompletionBatch(t.Context(), request)
+			require.ErrorIs(t, err, d.ErrValidation)
 			require.Zero(t, calls.Load())
+			batch, err := api.PrepareJobCompletionBatch(t.Context(), request)
+			require.NoError(t, err)
+			require.Len(t, batch.Candidates, 1)
+			require.EqualValues(t, 1, calls.Load())
+			filter.Filter.BpmnProcessId = "changed"
+			edited := batch
+			edited.Selection.ProcessScope = nil
+			_, err = api.ExecuteJobCompletionBatch(t.Context(), edited, 1)
+			require.ErrorIs(t, err, d.ErrValidation)
+			require.EqualValues(t, 1, calls.Load())
+			report, err := api.ExecuteJobCompletionBatch(t.Context(), batch, 1)
+			require.ErrorIs(t, err, d.ErrPrecondition)
+			require.Equal(t, d.CompletionOutcomeScopeChanged, report.Outcomes[0].Reason)
+			require.EqualValues(t, 2, calls.Load())
+			report, err = api.ExecuteJobCompletionBatch(t.Context(), batch, 1)
+			require.NoError(t, err)
+			require.Equal(t, 1, report.Counts.Accepted)
+			require.EqualValues(t, 4, calls.Load())
 		})
 	}
 }

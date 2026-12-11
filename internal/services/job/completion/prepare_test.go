@@ -327,3 +327,110 @@ func TestBulkCompletionPrepareCanceledEmpty(t *testing.T) {
 	require.Equal(t, d.CompletionPreparationIncomplete, batch.Status)
 	require.Empty(t, batch.CompletionReason)
 }
+
+// TestJobProcessScopePrepareEmpty distinguishes complete upstream emptiness from missing proof.
+func TestJobProcessScopePrepareEmpty(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(*d.CompiledJobScope)
+	}{
+		{name: "exhausted"},
+		{name: "no proof", edit: func(s *d.CompiledJobScope) { s.DefinitionEvidence = nil }},
+		{name: "unexhausted", edit: func(s *d.CompiledJobScope) { s.DefinitionEvidence.Exhausted = false }},
+		{name: "wrong tenant", edit: func(s *d.CompiledJobScope) { s.DefinitionEvidence.Tenant = "other" }},
+		{name: "wrong filter", edit: func(s *d.CompiledJobScope) { s.DefinitionEvidence.Request.Filter.ProcessVersionTag = "other" }},
+		{name: "wrong route", edit: func(s *d.CompiledJobScope) { s.Strategy = d.JobScopeNative }},
+		{name: "missing resolved definitions", edit: func(s *d.CompiledJobScope) { s.DefinitionEvidence.SelectedCount = 1 }},
+		{name: "unproven empty set", edit: func(s *d.CompiledJobScope) { s.DefinitionKeys = nil }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := &d.ProcessScopeRequest{Search: &d.ProcessScopeSearch{Filter: d.ProcessInstanceFilter{BpmnProcessId: "order", ProcessVersionTag: "live"}}}
+			input := d.CompletionRequest{Selection: d.CompletionSelection{Mode: d.CompletionSelectionSearch, InputForm: d.CompletionInputFilters, ProcessScope: request}}
+			scope := &d.CompiledJobScope{Request: request, Strategy: d.JobScopeDefinitionLookup, DefinitionID: "order",
+				DefinitionKeys: []string{}, DiscoveryTenant: "tenant", DefinitionEvidence: &d.JobScopeDefinitionEvidence{
+					Request:   d.ProcessDefinitionSearchRequest{Filter: d.ProcessDefinitionFilter{BpmnProcessId: "order", ProcessVersionTag: "live"}},
+					PageCount: 2, Exhausted: true, Tenant: "tenant",
+				}}
+			if test.edit != nil {
+				test.edit(scope)
+			}
+			batch, err := Prepare(t.Context(), input, "tenant", config.BackoffConfig{}, ReadPorts{
+				ResolveScope: func(context.Context, d.JobSearchQuery, ...services.CallOption) (*d.CompiledJobScope, error) {
+					return scope, nil
+				},
+				Search: func(context.Context, d.JobSearchQuery, d.JobPageRequest, ...services.CallOption) (d.JobSearchPage, error) {
+					t.Fatal("empty or incomplete proof must not issue a job query")
+					return d.JobSearchPage{}, nil
+				},
+			})
+			if test.edit != nil {
+				require.ErrorIs(t, err, d.ErrValidation)
+				require.Equal(t, d.CompletionPreparationIncomplete, batch.Status)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, d.CompletionReasonExhausted, batch.CompletionReason)
+				require.Empty(t, batch.Candidates)
+				scope.DefinitionEvidence.Exhausted = false
+				report, err := Execute(t.Context(), batch, "tenant", config.BackoffConfig{}, ExecutionPorts{}, 1)
+				require.NoError(t, err)
+				require.Equal(t, d.CompletionBatchFinished, report.Status)
+				require.Empty(t, report.Outcomes)
+			}
+			require.Zero(t, batch.PageCount)
+			require.Zero(t, batch.ObservedCount)
+			require.False(t, batch.Limited)
+		})
+	}
+}
+
+// TestJobProcessScopePrepareFailures blocks a batch after job discovery starts and retains its earlier observations.
+func TestJobProcessScopePrepareFailures(t *testing.T) {
+	for _, failure := range []string{"page", "canceled", "missing native fact", "missing owner"} {
+		t.Run(failure, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			request := &d.ProcessScopeRequest{Search: &d.ProcessScopeSearch{Filter: d.ProcessInstanceFilter{BpmnProcessId: "order"}}}
+			input := d.CompletionRequest{Selection: d.CompletionSelection{Mode: d.CompletionSelectionSearch, InputForm: d.CompletionInputFilters, ProcessScope: request, BatchSize: 1}}
+			pages := 0
+			batch, err := Prepare(ctx, input, "", config.BackoffConfig{}, ReadPorts{
+				ResolveScope: func(context.Context, d.JobSearchQuery, ...services.CallOption) (*d.CompiledJobScope, error) {
+					return &d.CompiledJobScope{Request: request, Strategy: d.JobScopeNative, DefinitionID: "order"}, nil
+				},
+				Search: func(_ context.Context, q d.JobSearchQuery, page d.JobPageRequest, _ ...services.CallOption) (d.JobSearchPage, error) {
+					require.Nil(t, q.ProcessScope)
+					require.Equal(t, "order", q.CompiledScope.DefinitionID)
+					pages++
+					row := d.Job{Key: fmt.Sprint(pages), ProcessInstanceKey: "31", ProcessDefinitionId: new("order")}
+					if pages == 2 {
+						switch failure {
+						case "page":
+							return d.JobSearchPage{}, d.ErrUnavailable
+						case "canceled":
+							cancel()
+						case "missing native fact":
+							row.ProcessDefinitionId = nil
+						case "missing owner":
+							row.ProcessInstanceKey = ""
+						}
+					}
+					return d.JobSearchPage{Request: page, RawItemCount: 1, NextFrom: page.From + 1,
+						Items: []d.Job{row}, OverflowState: d.ProcessInstanceOverflowStateHasMore}, nil
+				},
+			})
+			want := error(d.ErrMalformedResponse)
+			switch failure {
+			case "page":
+				want = d.ErrUnavailable
+			case "canceled":
+				want = context.Canceled
+			}
+			require.ErrorIs(t, err, want)
+			require.Equal(t, 2, pages)
+			require.Equal(t, d.CompletionPreparationIncomplete, batch.Status)
+			require.Empty(t, batch.CompletionReason)
+			require.Len(t, batch.Candidates, 1)
+			_, err = Execute(t.Context(), batch, "", config.BackoffConfig{}, ExecutionPorts{}, 1)
+			require.ErrorIs(t, err, d.ErrValidation)
+		})
+	}
+}

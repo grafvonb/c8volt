@@ -649,3 +649,40 @@ func TestUpdateJobCollectionRejectsUnrelatedModes(t *testing.T) {
 		}
 	}
 }
+
+// TestJobProcessScopeUpdateValidation requires genuine predicates and rejects keyed or alternate actions.
+func TestJobProcessScopeUpdateValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		valid bool
+	}{
+		{name: "native only", flags: []string{"--complete", "-b", "order"}, valid: true},
+		{name: "singular instance key", flags: []string{"--complete", "--pi-key", "2251799813711967"}, valid: true},
+		{name: "neutral only", flags: []string{"--complete", "--pi-state", "all"}},
+		{name: "controls only", flags: []string{"--complete", "--limit", "3"}},
+		{name: "explicit job key", flags: []string{"--complete", "--key", "2251799813711967", "-b", "order"}},
+		{name: "retry mutation", flags: []string{"--key", "2251799813711967", "--set-retries", "0", "-b", "order"}},
+		{name: "two instance forms", flags: []string{"--complete", "--pi-key", "2251799813711967", "--pi-state", "active"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetCommandTreeFlags(Root())
+			t.Cleanup(func() { resetCommandTreeFlags(Root()) })
+			require.NoError(t, updateJobCmd.ParseFlags(tc.flags))
+			_, request, err := parseUpdateJobCommandRequest(updateJobCmd)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, request)
+			require.Equal(t, job.CompletionSelectionSearch, request.Selection.Mode)
+			if tc.name == "singular instance key" {
+				require.Equal(t, "2251799813711967", request.Selection.Filter.ProcessInstanceKey)
+				require.Nil(t, request.Selection.ProcessScope)
+			} else {
+				require.Equal(t, "order", request.Selection.ProcessScope.Search.Filter.BpmnProcessId)
+			}
+		})
+	}
+}

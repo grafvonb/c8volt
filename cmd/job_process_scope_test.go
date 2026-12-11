@@ -103,6 +103,7 @@ type scopeReadExchange struct {
 	filter         map[string]any
 	headers        http.Header
 	status         int
+	observe        func()
 }
 
 // newScopeReadFixture checks request order, payload constraints and the absence of unexpected calls.
@@ -124,6 +125,9 @@ func newScopeReadFixture(t *testing.T, version string, exchanges ...scopeReadExc
 			return
 		}
 		exchange := exchanges[index]
+		if exchange.observe != nil {
+			exchange.observe()
+		}
 		var request struct {
 			Filter map[string]any
 			Page   struct{ After string }

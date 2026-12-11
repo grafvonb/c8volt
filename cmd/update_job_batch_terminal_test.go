@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/grafvonb/c8volt/testx"
@@ -449,4 +450,116 @@ func TestJobCommandTerminalProcess(t *testing.T) {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// TestJobProcessScopeCompletionTerminal confirms the selected batch and keeps empty scopes prompt-free.
+func TestJobProcessScopeCompletionTerminal(t *testing.T) {
+	definition := scopeReadExchange{path: "/v2/process-definitions/search", filter: map[string]any{"processDefinitionId": "order", "versionTag": "stable"},
+		response: `{"items":[{"processDefinitionKey":"2251799813712000","processDefinitionId":"order","versionTag":"stable","tenantId":"tenant-a"}],"page":{"totalItems":1}}`}
+	jobSearch := scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"processDefinitionId": "order", "processDefinitionKey": "2251799813712000"}, response: scopedJobPage}
+	recheck := scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"jobKey": "2251799813711967"}, response: scopedJobPage}
+	submit := scopeReadExchange{path: "/v2/jobs/2251799813711967/completion", status: 204}
+	for _, test := range []struct {
+		name, destination                                string
+		flags                                            []string
+		empty, preview, confirm, decline, auto, instance bool
+	}{
+		{name: "confirmed", destination: "configured", confirm: true},
+		{name: "active instance listener confirmed", destination: "configured", confirm: true, instance: true},
+		{name: "declined", destination: "inherited", confirm: true, decline: true},
+		{name: "quiet automation no wait", destination: "configured", flags: []string{"--quiet", "--automation", "--no-wait", "--json"}, auto: true},
+		{name: "empty interactive no wait", destination: "inherited", flags: []string{"--no-wait"}, empty: true},
+		{name: "empty quiet preview", destination: "configured", flags: []string{"--quiet", "--json", "--dry-run"}, empty: true, preview: true},
+		{name: "empty machine no wait", destination: "inherited", flags: []string{"--json", "--no-wait", "--auto-confirm"}, empty: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var discovered, started atomic.Bool
+			upstream, discoveryPage, recheckPage := definition, jobSearch, recheck
+			scopeFlags := []string{"-b", "order", "--pd-version-tag", "stable"}
+			scopeSummary := `bpmn-process-id="order"; pd-version-tag="stable"`
+			if test.instance {
+				scopeFlags = []string{"-b", "order", "--pi-state", "active", "--kind", "TASK_LISTENER", "--listener-event-type", "CANCELING"}
+				scopeSummary = `kind=TASK_LISTENER; listener-event-type=CANCELING; bpmn-process-id="order"; pi-state="ACTIVE"`
+				upstream = scopeReadExchange{path: "/v2/process-instances/search", filter: map[string]any{"processDefinitionId": "order", "state": "ACTIVE"},
+					response: `{"items":[{"processInstanceKey":"2251799813711000","processDefinitionId":"order","state":"ACTIVE","tenantId":"tenant-a"}],"page":{"totalItems":1}}`}
+				row := strings.TrimSuffix(scopedJobRow, "}") + `,"kind":"TASK_LISTENER","listenerEventType":"CANCELING"}`
+				outside := strings.NewReplacer("2251799813711967", "2251799813711968", "2251799813711000", "2251799813711001").Replace(row)
+				discoveryPage.filter = map[string]any{"processDefinitionId": "order", "processInstanceKey": "2251799813711000", "kind": "TASK_LISTENER", "listenerEventType": "CANCELING"}
+				discoveryPage.response = `{"items":[` + row + "," + outside + `],"page":{"totalItems":2}}`
+				recheckPage.response = `{"items":[` + row + `],"page":{"totalItems":1}}`
+			}
+			discoveryPage.observe = func() { discovered.Store(true) }
+			recheckPage.observe = func() { started.Store(true) }
+			sequence := []scopeReadExchange{upstream}
+			if test.empty {
+				sequence[0].response = emptyScopedPage
+			} else {
+				sequence = append(sequence, discoveryPage)
+				if !test.decline {
+					sequence = append(sequence, recheckPage, submit)
+				}
+			}
+			cfg := newScopeReadFixture(t, "8.9", sequence...)
+			args := []string{"--config", cfg, "--tenant", "tenant-a", "--no-indicator", "update", "job", "--complete"}
+			args = append(args, scopeFlags...)
+			args = append(args, test.flags...)
+			prompt := ""
+			var exchanges []testx.CmdTerminalExchange
+			if test.confirm {
+				prompt = fmt.Sprintf("You are about to complete 1 selected job(s); selection scope: tenant-a only; filters: %s. Completing a listener job acknowledges its work without executing its business logic.\nDo you want to proceed? [y/N]: ", scopeSummary)
+				answer := "y"
+				if test.decline {
+					answer = "n"
+				}
+				exchanges = []testx.CmdTerminalExchange{{Prompt: prompt, Response: answer, BeforeResponse: func(stdout, stderr string) {
+					require.True(t, discovered.Load(), "approval requires completed discovery")
+					require.False(t, started.Load(), "job recheck must wait for approval")
+					require.Empty(t, stdout)
+					require.Equal(t, prompt, stderr)
+				}}}
+			}
+			out, stderr, err := runBulkCompletionTerminal(t, args, test.destination, true, false, exchanges)
+			if test.decline {
+				var exitErr *exec.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				require.NotZero(t, exitErr.ExitCode())
+			} else {
+				require.NoError(t, err, stderr)
+			}
+			if slices.Contains(test.flags, "--json") {
+				require.Empty(t, stderr)
+				envelope := decodeBulkCompletionEnvelope(t, out)
+				report := requireJSONObject(t, envelope["payload"])
+				switch {
+				case test.preview:
+					require.Equal(t, "succeeded", envelope["outcome"])
+					require.Equal(t, []any{}, report["candidates"])
+					require.NotContains(t, report, "outcomes")
+				case test.empty:
+					require.Equal(t, "succeeded", envelope["outcome"])
+					require.Equal(t, []any{}, report["outcomes"])
+					require.NotContains(t, report, "candidates")
+				case test.auto:
+					require.Equal(t, "accepted", envelope["outcome"])
+					require.Len(t, report["outcomes"], 1)
+				}
+				if test.empty {
+					require.Equal(t, float64(0), report["pageCount"])
+				}
+				return
+			}
+			require.Empty(t, out)
+			require.True(t, strings.HasPrefix(stderr, prompt), stderr)
+			messages, errors := assertBulkCompletionHumanLogs(t, out, strings.TrimPrefix(stderr, prompt))
+			if test.empty {
+				require.Equal(t, "job completion\nfilters: bpmn-process-id=\"order\"; pd-version-tag=\"stable\"\nconfigured tenant: none\n--tenant \"tenant-a\" sets the tenant filter\nselection scope: tenant-a only\nselected job(s): 0\noutcome: no matching jobs; no changes applied\n", messages)
+				require.Empty(t, errors)
+			} else if test.decline {
+				require.Equal(t, [][2]string{{"ERROR", "job completion: aborted by user; no changes applied"}}, bulkCompletionDiagnosticRecords(t, errors, "plain-time"))
+			} else {
+				require.Contains(t, messages, "outcome: finished; accepted 1")
+				require.Empty(t, errors)
+			}
+		})
+	}
 }

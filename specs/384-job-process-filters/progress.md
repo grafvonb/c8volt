@@ -113,3 +113,54 @@ Started: 2026-12-11 06:41:57
 - Reviewed the failure path from adapter and facade classification to configured ERROR records or one JSON envelope with partial job rows. Tests proved plain and structured logger routing, both DEBUG activation paths with credential redaction, and prompt routing with terminal stdin and redirected stdout.
 - Focused CLI tests passed, including the final regression that keeps raw totals out of scoped progress. The full isolated race suite passed on the build preceding the progress fix. The final focused suite passed with race detection. Formatting, regenerated help and whitespace checks passed.
 ---
+
+---
+## Iteration 4 - 2026-12-11 08:29
+**Work Unit**: User Story 2 (T004), completed. Complete only jobs in the intended scope.
+**Tasks Completed**:
+- [x] T004: Prepare and execute process-scoped job completion, including CLI selectors, preview, confirmation, and frozen job rechecks.
+**Tasks Remaining in Work Unit**: 0 in User Story 2. T005 remains in User Story 3.
+**Commit**: This work-unit commit
+**Files Changed**:
+- README.md
+- c8volt/job/completion.go
+- c8volt/job/completion_test.go
+- c8volt/job/convert.go
+- c8volt/job/model.go
+- cmd/cmd_views_job.go
+- cmd/command_contract_test.go
+- cmd/get_job.go
+- cmd/job_process_scope.go
+- cmd/job_process_scope_test.go
+- cmd/update_job.go
+- cmd/update_job_batch.go
+- cmd/update_job_batch_logging_test.go
+- cmd/update_job_batch_terminal_test.go
+- cmd/update_job_batch_test.go
+- cmd/update_job_request.go
+- cmd/update_job_request_test.go
+- docs/cli/c8volt_get_job.md
+- docs/cli/c8volt_update_job.md
+- docs/index.md
+- internal/domain/job_completion.go
+- internal/domain/job_completion_scope.go
+- internal/domain/job_process_scope.go
+- internal/services/common/job_process_scope.go
+- internal/services/job/completion/execute.go
+- internal/services/job/completion/execute_test.go
+- internal/services/job/completion/execution_plan.go
+- internal/services/job/completion/prepare.go
+- internal/services/job/completion/prepare_test.go
+- internal/services/job/completion/process_scope.go
+- internal/services/job/process_scope.go
+- internal/services/job/process_scope_test.go
+- internal/services/job/scoped_search.go
+- internal/services/job/scoped_search_test.go
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+**Learnings**:
+- Shared native matching keeps inspection and completion preview consistent. Fake-backed command tests completed only the intended cancellation listener, observed terminal confirmation after discovery, and checked that native, upstream-empty, cancellation and failure paths preserved request limits and exit classes.
+- Reviewed discovery and mutation failures through facade classification, one JSON envelope or configured ERROR logging, and exit. Terminal coverage showed plain stderr prompts, INFO logging with configured and inherited writers, quiet and WARN filtering, grouped outcomes, and redacted DEBUG evidence from either activation path.
+- Focused service, facade and command checks passed. The broader isolated race checks passed for the domain, shared service helpers, job services and facades. Scoped CLI, job completion and affected job and instance read regressions passed with the race detector. Documentation was regenerated. Real Camunda execution remains unverified.
+---

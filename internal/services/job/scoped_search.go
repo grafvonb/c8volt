@@ -6,7 +6,7 @@ package job
 import (
 	"context"
 	"fmt"
-	"strings"
+	"github.com/grafvonb/c8volt/internal/services/common"
 
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
@@ -129,11 +129,10 @@ func (s *processScopedJobs) searchScopedPages(ctx context.Context, query d.JobSe
 
 // scopedJobMatcher holds the independent query and traversal-wide selected identities.
 type scopedJobMatcher struct {
-	jobFilter      d.CompletionFilter
-	scope          *d.CompiledJobScope
-	definitionKeys map[string]struct{}
-	instanceKeys   map[string]struct{}
-	selectedKeys   map[string]struct{}
+	jobFilter    d.CompletionFilter
+	tenant       string
+	processScope common.JobProcessScopeMatcher
+	selectedKeys map[string]struct{}
 }
 
 // newScopedJobMatcher builds indexes only for actual key restrictions.
@@ -143,31 +142,19 @@ func newScopedJobMatcher(query d.JobSearchQuery) scopedJobMatcher {
 			State: query.State, Type: query.Type, ElementInstanceKey: query.ElementInstanceKey, ElementId: query.ElementId,
 			Worker: query.Worker, Retries: toolx.CopyPtr(query.Retries), Kind: query.Kind, ListenerEventType: query.ListenerEventType,
 		},
-		scope: query.CompiledScope, definitionKeys: jobKeySet(query.CompiledScope.DefinitionKeys),
-		instanceKeys: jobKeySet(query.CompiledScope.InstanceKeys), selectedKeys: make(map[string]struct{}),
+		tenant: query.CompiledScope.DiscoveryTenant, processScope: common.NewJobProcessScopeMatcher(query.CompiledScope),
+		selectedKeys: make(map[string]struct{}),
 	}
-}
-
-// jobKeySet keeps absent restrictions distinguishable from explicitly empty membership.
-func jobKeySet(keys []string) map[string]struct{} {
-	if keys == nil {
-		return nil
-	}
-	set := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		set[key] = struct{}{}
-	}
-	return set
 }
 
 // selectJobs applies tenant, job and native predicates before unique accounting or caps.
 func (m scopedJobMatcher) selectJobs(raw []d.Job, limit int32) ([]d.Job, error) {
 	selected := make([]d.Job, 0, len(raw))
 	for _, item := range raw {
-		if !m.jobFilter.MatchesJob(item, m.scope.DiscoveryTenant) {
+		if !m.jobFilter.MatchesJob(item, m.tenant) {
 			continue
 		}
-		matches, err := m.matchesProcessScope(item)
+		matches, err := m.processScope.Matches(item)
 		if err != nil {
 			return nil, err
 		}
@@ -189,39 +176,6 @@ func (m scopedJobMatcher) selectJobs(raw []d.Job, limit int32) ([]d.Job, error) 
 		}
 	}
 	return selected, nil
-}
-
-// matchesProcessScope requires verifiable native facts for every applicable restriction.
-func (m scopedJobMatcher) matchesProcessScope(item d.Job) (bool, error) {
-	idMatches := true
-	if m.scope.DefinitionID != "" {
-		if item.ProcessDefinitionId == nil || strings.TrimSpace(*item.ProcessDefinitionId) == "" {
-			return false, fmt.Errorf("%w: scoped job is missing its process definition ID", d.ErrMalformedResponse)
-		}
-		idMatches = *item.ProcessDefinitionId == m.scope.DefinitionID
-	}
-	definitionMatches := true
-	if m.scope.DefinitionKey != "" || m.definitionKeys != nil {
-		key, ok := d.CanonicalJobScopeKey(toolx.Deref(item.ProcessDefinitionKey, ""))
-		if !ok {
-			return false, fmt.Errorf("%w: scoped job is missing a valid process definition key", d.ErrMalformedResponse)
-		}
-		if m.scope.DefinitionKey != "" {
-			definitionMatches = key == m.scope.DefinitionKey
-		}
-		if m.definitionKeys != nil {
-			_, definitionMatches = m.definitionKeys[key]
-		}
-	}
-	instanceMatches := true
-	if m.instanceKeys != nil {
-		key, ok := d.CanonicalJobScopeKey(item.ProcessInstanceKey)
-		if !ok {
-			return false, fmt.Errorf("%w: scoped job is missing a valid process-instance key", d.ErrMalformedResponse)
-		}
-		_, instanceMatches = m.instanceKeys[key]
-	}
-	return idMatches && definitionMatches && instanceMatches, nil
 }
 
 // cloneScopedJob prevents result fields and visitor observations from sharing mutable facts.

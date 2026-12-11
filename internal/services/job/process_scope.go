@@ -4,7 +4,6 @@
 package job
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/incident"
 	"github.com/grafvonb/c8volt/internal/services/incidentfilter"
+	"github.com/grafvonb/c8volt/internal/services/job/completion"
 	"github.com/grafvonb/c8volt/internal/services/processdefinition"
 	"github.com/grafvonb/c8volt/internal/services/processinstance"
 	"github.com/grafvonb/c8volt/toolx"
@@ -31,12 +31,27 @@ type processScopedJobs struct {
 	incidents   incident.API
 	version     toolx.CamundaVersion
 	tenant      string
+	backoff     config.BackoffConfig
 }
 
 // NewWithProcessScope composes job discovery with the dependencies used by process selection.
 func NewWithProcessScope(raw API, definitions processdefinition.API, instances processinstance.API, incidents incident.API, cfg *config.Config) API {
 	return &processScopedJobs{API: raw, definitions: definitions, instances: instances, incidents: incidents,
-		version: cfg.App.CamundaVersion, tenant: common.EffectiveTenant(cfg)}
+		version: cfg.App.CamundaVersion, tenant: common.EffectiveTenant(cfg), backoff: cfg.App.Backoff}
+}
+
+// PrepareJobCompletionBatch resolves scope through the same classifier as inspection.
+// Versioned execution still owns job rechecks, submissions and reconciliation.
+func (s *processScopedJobs) PrepareJobCompletionBatch(ctx context.Context, request d.CompletionRequest, opts ...services.CallOption) (d.PreparedCompletionBatch, error) {
+	if request.Selection.ProcessScope == nil {
+		return s.API.PrepareJobCompletionBatch(ctx, request, opts...)
+	}
+	if request.SetBusinessID != nil && s.version != toolx.V810 {
+		return d.PreparedCompletionBatch{}, fmt.Errorf("%w: business-ID assignment requires Camunda 8.10", d.ErrUnsupported)
+	}
+	return completion.Prepare(ctx, request, s.tenant, s.backoff, completion.ReadPorts{
+		Search: s.API.SearchJobsPage, ResolveScope: s.resolveJobProcessScope,
+	}, opts...)
 }
 
 // compileJobProcessScope validates and detaches original predicates before choosing the cheapest complete route.
@@ -67,8 +82,8 @@ func compileJobProcessScope(query d.JobSearchQuery, tenant string, version toolx
 			}
 			keys[i] = canonical
 		}
-		sortJobScopeKeys(keys)
-		request.Keys = keys
+		slices.SortFunc(keys, common.CompareJobScopeKeys)
+		request.Keys = slices.Compact(keys)
 		scope.InstanceKeys = slices.Clone(request.Keys)
 		return scope, nil
 	}
@@ -84,15 +99,11 @@ func compileJobProcessScope(query d.JobSearchQuery, tenant string, version toolx
 	}
 	scope.DefinitionID = f.BpmnProcessId
 	scope.DefinitionKey = f.ProcessDefinitionKey
-	switch {
-	case hasInstanceCriteria(*f, *local):
-		scope.Strategy = d.JobScopeInstanceSearch
-	case f.ProcessVersion != 0 || f.ProcessVersionTag != "":
-		scope.Strategy = d.JobScopeDefinitionLookup
-	case scope.DefinitionID != "" || scope.DefinitionKey != "":
-	case neutral:
-		return nil, nil
-	default:
+	scope.Strategy = common.JobProcessSearchStrategy(*request.Search)
+	if scope.Strategy == "" {
+		if neutral {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("%w: process scope has no search criteria", d.ErrValidation)
 	}
 	return scope, nil
@@ -160,10 +171,10 @@ func (s *processScopedJobs) resolveDefinitionScope(ctx context.Context, scope *d
 		}
 		keys = append(keys, key)
 	}
-	sortJobScopeKeys(keys)
+	slices.SortFunc(keys, common.CompareJobScopeKeys)
 	scope.DefinitionKeys = slices.Compact(keys)
 	scope.DefinitionEvidence = &d.JobScopeDefinitionEvidence{
-		Request: request, PageCount: result.Pages, Exhausted: true, Tenant: scope.DiscoveryTenant,
+		Request: request, PageCount: result.Pages, SelectedCount: len(scope.DefinitionKeys), Exhausted: true, Tenant: scope.DiscoveryTenant,
 	}
 	return nil
 }
@@ -201,20 +212,10 @@ func (s *processScopedJobs) resolveInstanceScope(ctx context.Context, scope *d.C
 		}
 		keys = append(keys, key)
 	}
-	sortJobScopeKeys(keys)
+	slices.SortFunc(keys, common.CompareJobScopeKeys)
 	scope.InstanceKeys = slices.Compact(keys)
 	scope.InstanceEvidence = &selection
 	return nil
-}
-
-// sortJobScopeKeys orders canonical positive decimals numerically without re-parsing each key.
-func sortJobScopeKeys(keys []string) {
-	slices.SortFunc(keys, func(a, b string) int {
-		if order := cmp.Compare(len(a), len(b)); order != 0 {
-			return order
-		}
-		return strings.Compare(a, b)
-	})
 }
 
 // emptyResolvedJobScope recognizes authoritative empty membership after resolution.
@@ -230,6 +231,9 @@ func normalizeJobProcessSearch(f *d.ProcessInstanceFilter, local *d.ProcessInsta
 	}
 	if f.ProcessDefinitionKey != "" && (f.BpmnProcessId != "" || f.ProcessVersion != 0 || f.ProcessVersionTag != "") {
 		return fmt.Errorf("%w: process definition key conflicts with BPMN ID, version or version tag", d.ErrValidation)
+	}
+	if f.ProcessVersion < 0 {
+		return fmt.Errorf("%w: process version must be positive", d.ErrValidation)
 	}
 	if (f.ProcessVersion != 0 || f.ProcessVersionTag != "") && f.BpmnProcessId == "" {
 		return fmt.Errorf("%w: process version and version tag require a BPMN process ID", d.ErrValidation)
@@ -337,11 +341,4 @@ func normalizeJobProcessLocalFilters(local *d.ProcessInstanceSearchLocalFilters)
 	}
 	local.IncidentErrorType = errorType
 	return nil
-}
-
-// hasInstanceCriteria identifies predicates that native job properties cannot answer.
-func hasInstanceCriteria(f d.ProcessInstanceFilter, local d.ProcessInstanceSearchLocalFilters) bool {
-	return f.BusinessId != nil || f.State != "" || len(f.States) != 0 || f.ParentKey != "" || f.HasParent != nil ||
-		f.HasIncident != nil || f.StartDateAfter != "" || f.StartDateBefore != "" || f.EndDateAfter != "" ||
-		f.EndDateBefore != "" || len(f.VariableFilters.Clauses) != 0 || local.Active() || local.IncidentState != ""
 }

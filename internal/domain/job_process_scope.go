@@ -57,10 +57,11 @@ const (
 
 // JobScopeDefinitionEvidence attests to the definition traversal used to resolve version/tag criteria.
 type JobScopeDefinitionEvidence struct {
-	Request   ProcessDefinitionSearchRequest
-	PageCount int32
-	Exhausted bool
-	Tenant    string
+	Request       ProcessDefinitionSearchRequest
+	PageCount     int32
+	SelectedCount int
+	Exhausted     bool
+	Tenant        string
 }
 
 // CompiledJobScope retains normalized input and independent native restrictions.

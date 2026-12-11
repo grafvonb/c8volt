@@ -37,9 +37,21 @@ func Execute(ctx context.Context, batch d.PreparedCompletionBatch, tenant string
 	cfg := services.ApplyCallOptions(opts)
 	batch, err := snapshotExecutionBatch(batch)
 	report := reportForBatch(batch)
-	if err == nil {
-		err = validateExecutionBatch(batch, tenant)
+	if err != nil {
+		return report, err
 	}
+	var scope *d.CompiledJobScope
+	if batch.Selection.ProcessScope != nil || batch.ScopeEvidence != nil {
+		if batch.Selection.ProcessScope == nil || !batch.ScopeEvidence.MatchesBatch(batch) {
+			return report, fmt.Errorf("%w: missing or edited prepared job process scope", d.ErrValidation)
+		}
+		scope = batch.ScopeEvidence.Scope()
+		if err := validateCompletionScope(scope, tenant); err != nil {
+			return report, err
+		}
+	}
+	matcher := common.NewJobProcessScopeMatcher(scope)
+	err = validateExecutionBatch(batch, tenant, scope, matcher)
 	if err != nil {
 		return report, err
 	}
@@ -65,7 +77,7 @@ func Execute(ctx context.Context, batch d.PreparedCompletionBatch, tenant string
 		if scheduleCtx.Err() != nil || ctx.Err() != nil || stopped.Load() {
 			return executionResult{}, nil
 		}
-		outcome, runErr := executeCandidate(ctx, batch, candidate, backoff, ports, cfg.NoWait, opts...)
+		outcome, runErr := executeCandidate(ctx, batch, candidate, matcher, backoff, ports, cfg.NoWait, opts...)
 		if runErr != nil && cfg.FailFast {
 			stopped.Store(true)
 		}
@@ -110,7 +122,7 @@ func reportForBatch(b d.PreparedCompletionBatch) d.CompletionBatchReport {
 }
 
 // executeCandidate rechecks the original key and preserves submission evidence during reconciliation.
-func executeCandidate(ctx context.Context, b d.PreparedCompletionBatch, candidate d.CompletionCandidate, backoff config.BackoffConfig, ports ExecutionPorts, noWait bool, opts ...services.CallOption) (d.CompletionOutcome, error) {
+func executeCandidate(ctx context.Context, b d.PreparedCompletionBatch, candidate d.CompletionCandidate, matcher common.JobProcessScopeMatcher, backoff config.BackoffConfig, ports ExecutionPorts, noWait bool, opts ...services.CallOption) (d.CompletionOutcome, error) {
 	out := d.CompletionOutcome{RequestedBusinessID: toolx.CopyPtr(b.SetBusinessID), Assignment: assignmentEvidence(b.SetBusinessID, d.CompletionSubmission{}), Candidate: candidate, Disposition: d.CompletionDispositionUnsatisfied, Submission: d.CompletionSubmission{Status: d.CompletionSubmissionNotSubmitted}}
 	job, observation, err := observeJob(ctx, candidate.Key, candidate.State, d.CompletionPhaseRecheck, ports.Get, opts...)
 	out.Observation = observation
@@ -123,6 +135,10 @@ func executeCandidate(ctx context.Context, b d.PreparedCompletionBatch, candidat
 			out.Reason = d.CompletionOutcomeInterrupted
 		}
 		return out, err
+	}
+	if b.ScopeEvidence != nil && !scopedJobStillMatches(job, candidate, matcher) {
+		out.Reason = d.CompletionOutcomeScopeChanged
+		return out, outcomeError(out)
 	}
 	if job.State == "COMPLETED" {
 		if b.SetBusinessID != nil {

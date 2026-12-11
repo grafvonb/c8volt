@@ -40,16 +40,21 @@ requests only. Use --complete to complete a job, --fail with --set-retries to
 fail it, or --throw-bpmn-error with --set-error-code to report a BPMN error.
 Add --set-error-message for context.
 
-Completion accepts explicit keys or search filters. --retries is an exact
-completion filter, including zero; it never writes retries. The selection is
-frozen before confirmation. Completing a listener acknowledges its work without
-executing its business logic. Other actions require one key.
+Completion accepts explicit job keys or filters on jobs, their processes, or
+both. Use --state for job state and --pi-state for process instance state.
+--retries selects an exact retry count, including zero. Other actions require
+one job key.
+
+Inspection and update discover jobs independently. Update freezes job selection
+and process membership before confirmation, then rechecks each selected job.
+Completing a task listener skips its handler.
 
 Use --dry-run to review the plan. Retry updates are verified; timeout updates
 and worker outcomes return after acceptance. JSON retains partial failures.`,
 	Example: `  c8volt update job --key <job-key> --set-retries 3 --dry-run
   c8volt update job --key <job-key> --set-retries 3
-  c8volt update job --key <job-key> --complete --set-vars '{"approved":true}'`,
+  c8volt update job --key <job-key> --complete --set-vars '{"approved":true}'
+  c8volt update job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING --complete --dry-run`,
 	Args: validateUpdateJobArgs,
 	Run: func(cmd *cobra.Command, args []string) {
 		request, batchRequest, err := parseUpdateJobCommandRequest(cmd, args...)
@@ -152,7 +157,7 @@ func init() {
 
 	fs.StringP("state", "s", "", "job state selector for --complete; case-insensitive")
 	fs.String("type", "", "job type selector for --complete")
-	fs.String("pi-key", "", "process instance key selector for --complete")
+	registerJobProcessScopeFlags(updateJobCmd)
 	fs.String("element-instance-key", "", "element instance key selector for --complete")
 	fs.String("element-id", "", "BPMN element ID selector for --complete")
 	fs.String("worker", "", "worker name selector for --complete")
