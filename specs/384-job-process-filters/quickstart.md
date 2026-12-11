@@ -2,7 +2,7 @@
 
 **Feature**: [spec.md](spec.md) | **CLI contract**: [contracts/cli.md](contracts/cli.md) | **Selection contract**: [contracts/selection.md](contracts/selection.md)
 
-This is the implementation validation guide. The planning command does not run these future executable checks or claim that the feature is already implemented. All scenarios use test-owned fixtures; no real Camunda service, local installation, container/cluster, deployment, or live resource mutation/cleanup is part of this guide.
+All executable scenarios in this guide use test-owned fixtures. The completion evidence records the checks run for issue #384.
 
 ## Prerequisites and boundary review
 
@@ -105,6 +105,18 @@ Inspect `Makefile` and the selected tests before running; this target must remai
 
 ## Completion evidence
 
-Record the actual commands and results, selected fake/terminal scenarios, command stream/logger assertions, generated documentation changes, and any unavailable platform coverage. Prove FR-001–FR-016 and SC-001–SC-008 using the [selection acceptance matrix](contracts/selection.md). This guide does not claim real-engine cancellation progress, handler execution, throughput, or eventual process termination; those remain unverified and are not implementation gates.
+Iteration 5 exercised the [selection acceptance matrix](contracts/selection.md) through isolated tests on macOS with Go 1.26.10.
 
-For this planning-only change, use artifact structure, requirement coverage, relative-link and whitespace checks. Do not run Go tests or regenerate runtime CLI docs solely because design Markdown changed.
+| Check | Observed result |
+| --- | --- |
+| Scope and scale | Each 8.8, 8.9 and 8.10 adapter returned the same 1,000 ordered keys and the same first 103 keys for native ID, explicit owner set, resolved definition metadata and resolved instance membership. The uncapped totals and previews agreed. The fixture checked raw offsets, stable sorting, sparse and duplicate pages, tenant filtering and candidate ownership. Preview submitted zero writes. |
+| Selection and completion | Inspection and preview agreed for the combined business-ID, date, state, relationship, variable and incident selectors. The stalled listener case completed only the selected listener. Confirmation occurred after discovery. Owner or native definition drift blocked submission after approval. Late definition, instance and job failures returned the original unavailable exit, and the job failure retained its earlier candidate in the JSON report. |
+| Empty selections | All three adapters exercised native empty jobs, exhausted empty definitions and instances, and resolved definitions with zero jobs. Read checks covered exact human output, quiet, zero-byte keys, totals and one JSON envelope. Real terminal completion exercised normal, no-wait, dry-run, automation and auto-confirm with redirected stdout, exact empty payloads and zero prompts or submissions. Nonempty terminal coverage included approval, decline and EOF. |
+| Diagnostics and activity | Repeated backend failures produced one grouped ERROR on configured and inherited destinations in both log formats. Normal, verbose, quiet and WARN kept raw transport markers off the human streams. The two DEBUG activation paths exposed request status and safe correlation IDs with secrets redacted. A real terminal captured HTTP activity and the final diagnostic on the same configured writer. Two Go overlays confirmed that direct stderr output and raw joined errors each fail the diagnostic assertions. |
+| Compatibility and docs | The acceptance suite retained the legacy scalar, explicit key, stdin, singular owner key, paging, worker limits, fail-fast, reconciliation and no-wait cases. The first full run caught missing “frozen before confirmation” wording in `update job` help. The command now restores the operator guidance and documents how empty or incomplete scopes affect completion. The operator-help and help-length checks passed after `make docs-content` regenerated the reference. |
+
+The focused command suite passed for `JobProcessScope`, `GetJobCommand`, `BulkCompletionDiagnosticLogging`, `BulkCompletionSummaryLogging`, `BulkCompletionTerminal` and `BulkCompletionAcceptance`. The modified command fixtures and `testx` terminal runner also passed the focused race-enabled suite.
+
+After the help correction, the isolated `make test PKG=./...` rerun passed the full race-enabled repository suite. Formatting and `git diff --check` passed.
+
+The HTTP fixtures model the three supported version adapters. Real-engine cancellation progress, listener handler execution, throughput and eventual process termination remain unverified. The terminal checks ran on macOS.

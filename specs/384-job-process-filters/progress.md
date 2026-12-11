@@ -164,3 +164,30 @@ Started: 2026-12-11 06:41:57
 - Reviewed discovery and mutation failures through facade classification, one JSON envelope or configured ERROR logging, and exit. Terminal coverage showed plain stderr prompts, INFO logging with configured and inherited writers, quiet and WARN filtering, grouped outcomes, and redacted DEBUG evidence from either activation path.
 - Focused service, facade and command checks passed. The broader isolated race checks passed for the domain, shared service helpers, job services and facades. Scoped CLI, job completion and affected job and instance read regressions passed with the race detector. Documentation was regenerated. Real Camunda execution remains unverified.
 ---
+
+---
+## Iteration 5 - 2026-12-11 08:58
+**Work Unit**: User Story 3 (T005), completed. Trust empty scopes, failures, and existing workflows.
+**Tasks Completed**:
+- [x] T005: Verify process-scoped job selection across routes, versions, output modes, and terminal and failure cases.
+**Tasks Remaining in Work Unit**: 0
+**Commit**: This work-unit commit
+**Files Changed**:
+- cmd/job_process_scope_test.go
+- cmd/update_job.go
+- cmd/update_job_batch_acceptance_test.go
+- cmd/update_job_batch_logging_test.go
+- cmd/update_job_batch_terminal_test.go
+- docs/cli/c8volt_update_job.md
+- docs/index.md
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/quickstart.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+- testx/cmd_terminal_runner.go
+**Learnings**:
+- Across all three adapters, the isolated 1,000-job fixture gave identical ordered keys for inspection and preview at both caps. Empty and late-failure terminal cases showed no prompts or writes. Job owner or definition drift after approval blocked submission.
+- Real terminal activity and the compact failure record reached the configured writer. Two test overlays confirmed that direct stderr output and raw joined errors each fail the diagnostics assertions.
+- The first full run caught an operator-help regression. Restored the established wording and regenerated the CLI reference. Focused acceptance, help and race checks passed, and the isolated full race suite passed on rerun.
+- Real Camunda execution remains unverified. Terminal tests ran on macOS.
+---

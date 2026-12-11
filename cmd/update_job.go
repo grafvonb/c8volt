@@ -34,23 +34,22 @@ var updateJobCmd = &cobra.Command{
 	Short: "Update a job or complete selected jobs",
 	Long: `Update job retries or timeout, or submit worker outcomes.
 
-Use --set-retries for retries and --set-timeout for the job timeout.
-Timeout updates require an activated job. Inherited --timeout controls HTTP
-requests only. Use --complete to complete a job, --fail with --set-retries to
-fail it, or --throw-bpmn-error with --set-error-code to report a BPMN error.
-Add --set-error-message for context.
+Use --set-retries to change retries. --set-timeout requires an activated job.
+Inherited --timeout controls HTTP requests only. Use --complete to complete a
+job, --fail with --set-retries to fail it, or --throw-bpmn-error with
+--set-error-code to report a BPMN error. Add --set-error-message for context.
 
-Completion accepts explicit job keys or filters on jobs, their processes, or
-both. Use --state for job state and --pi-state for process instance state.
---retries selects an exact retry count, including zero. Other actions require
-one job key.
+Completion accepts explicit job keys or search filters. Job and process filters
+combine with AND. Use --state for jobs and --pi-state for process instances.
+--retries matches an exact count, including zero. Other actions require one key.
 
-Inspection and update discover jobs independently. Update freezes job selection
-and process membership before confirmation, then rechecks each selected job.
-Completing a task listener skips its handler.
+Inspection and update discover jobs independently. Job selection and process
+membership for an update are frozen before confirmation. Update then rechecks
+each selected job. Empty scopes require no confirmation. Incomplete discovery
+prevents completion. Completing a task listener skips its handler.
 
-Use --dry-run to review the plan. Retry updates are verified; timeout updates
-and worker outcomes return after acceptance. JSON retains partial failures.`,
+Preview with --dry-run. Retry updates are verified. Timeout updates and worker
+outcomes return after acceptance. JSON retains partial failures.`,
 	Example: `  c8volt update job --key <job-key> --set-retries 3 --dry-run
   c8volt update job --key <job-key> --set-retries 3
   c8volt update job --key <job-key> --complete --set-vars '{"approved":true}'

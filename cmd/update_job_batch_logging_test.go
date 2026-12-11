@@ -55,11 +55,25 @@ func TestBulkCompletionFailureSummaryBounds(t *testing.T) {
 // TestBulkCompletionDiagnosticLogging exercises real command failures and logger
 // configuration against a test-owned server, including terminal writer routing.
 func TestBulkCompletionDiagnosticLogging(t *testing.T) {
-	for _, version := range []string{"8.8", "8.9", "8.10", "8.10-assignment", "8.9-scope"} {
-		assignment := strings.HasSuffix(version, "-assignment")
-		scoped := strings.HasSuffix(version, "-scope")
-		scenario := version
-		version = strings.TrimSuffix(strings.TrimSuffix(version, "-assignment"), "-scope")
+	const rejected = `{"title":"Bad Request","detail":"Request property [leaseToken] cannot be parsed; body-only-secret https://private.invalid/v2/jobs/9007199254999999 POST"}`
+	for _, scenario := range []string{"8.8", "8.9", "8.10", "8.10-assignment", "8.9-scope", "8.8-instance", "8.10-definition"} {
+		version, route, _ := strings.Cut(scenario, "-")
+		var selector []string
+		var upstream scopeReadExchange
+		var jobFilter map[string]any
+		switch route {
+		case "scope":
+			selector = []string{"--pi-key", "2251799813711000,2251799813711002"}
+			jobFilter = map[string]any{"processInstanceKey": map[string]any{"$in": []any{"2251799813711000", "2251799813711002"}}}
+		case "instance":
+			selector = []string{"-b", "order", "--pi-state", "active"}
+			upstream = scopeReadExchange{path: "/v2/process-instances/search", filter: map[string]any{"processDefinitionId": "order", "state": "ACTIVE"}, response: `{"items":[{"processInstanceKey":"2251799813711000","state":"ACTIVE","tenantId":"tenant-a"}],"page":{"totalItems":1}}`}
+			jobFilter = map[string]any{"processDefinitionId": "order", "processInstanceKey": "2251799813711000"}
+		case "definition":
+			selector = []string{"-b", "order", "--pd-version-tag", "stable"}
+			upstream = scopeReadExchange{path: "/v2/process-definitions/search", filter: map[string]any{"processDefinitionId": "order", "versionTag": "stable"}, response: `{"items":[{"processDefinitionKey":"2251799813712000","processDefinitionId":"order","versionTag":"stable","tenantId":"tenant-a"}],"page":{"totalItems":1}}`}
+			jobFilter = map[string]any{"processDefinitionId": "order", "processDefinitionKey": "2251799813712000"}
+		}
 		for _, format := range []string{"plain-time", "json"} {
 			for i, tc := range []struct {
 				name                                                                          string
@@ -81,8 +95,11 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 				{name: "suppressed exit", flags: []string{"--no-err-codes"}, suppressExit: true},
 			} {
 				t.Run(scenario+"/"+format+"/"+tc.name, func(t *testing.T) {
-					var writes, probes atomic.Int32
+					var writes, probes, upstreamReads, discoveries, lookups atomic.Int32
 					keys := []string{completionAcceptanceKey(0), completionAcceptanceKey(1), completionAcceptanceKey(2), completionAcceptanceKey(3)}
+					row := func(key string) string {
+						return strings.TrimSuffix(bulkCompletionRow(key, "CREATED"), "}") + `,"processDefinitionId":"order","processDefinitionKey":"2251799813712000"}`
+					}
 					server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
 						if r.URL.Path == "/v2/topology" {
@@ -91,21 +108,38 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 							io.WriteString(w, `{"detail":"POST https://private.invalid/secret body-only-secret leaseToken"}`)
 							return
 						}
+						if upstream.path != "" && r.Method == http.MethodPost && r.URL.Path == upstream.path {
+							upstreamReads.Add(1)
+							var body struct{ Filter map[string]any }
+							require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+							for field, want := range upstream.filter {
+								require.Equal(t, want, body.Filter[field], field)
+							}
+							if tc.preparation {
+								w.WriteHeader(http.StatusBadRequest)
+								io.WriteString(w, rejected)
+							} else {
+								io.WriteString(w, upstream.response)
+							}
+							return
+						}
 						if r.Method == http.MethodPost && r.URL.Path == "/v2/jobs/search" && !tc.preparation {
 							var body struct {
 								Filter map[string]any `json:"filter"`
 							}
 							require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 							if key, ok := body.Filter["jobKey"].(string); ok {
-								fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, bulkCompletionRow(key, "CREATED"))
+								lookups.Add(1)
+								fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, row(key))
 								return
 							}
-							if scoped {
-								require.Equal(t, map[string]any{"$in": []any{"2251799813711000", "2251799813711002"}}, body.Filter["processInstanceKey"])
+							discoveries.Add(1)
+							for field, want := range jobFilter {
+								require.Equal(t, want, body.Filter[field], field)
 							}
 							rows := []string{}
 							for _, key := range keys {
-								rows = append(rows, bulkCompletionRow(key, "CREATED"))
+								rows = append(rows, row(key))
 							}
 							fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":4}}`, strings.Join(rows, ","))
 							return
@@ -116,11 +150,14 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 								w.WriteHeader(204)
 								return
 							}
-						} else if !(tc.preparation && r.URL.Path == "/v2/jobs/search") {
+						} else if !(tc.preparation && upstream.path == "" && r.URL.Path == "/v2/jobs/search") {
 							t.Errorf("unexpected endpoint: %s %s", r.Method, r.URL.Path)
 						}
+						w.Header().Set("Set-Cookie", "SESSION=lease-secret-value; Path=/; HttpOnly")
+						w.Header().Set("X-Request-Id", "lease-secret-value")
+						w.Header().Set("X-Correlation-Id", "safe-completion-correlation")
 						w.WriteHeader(400)
-						io.WriteString(w, `{"title":"Bad Request","detail":"Request property [leaseToken] cannot be parsed; body-only-secret https://private.invalid/secret POST"}`)
+						io.WriteString(w, rejected)
 					}))
 					t.Cleanup(server.Close)
 					cfg := writeTestConfigForVersion(t, server.URL, version)
@@ -137,12 +174,10 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, file.Close())
 					args := []string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete", "--set-vars", `{}`, "--kind", "TASK_LISTENER", "--auto-confirm"}
-					if assignment {
+					if route == "assignment" {
 						args = append(args, "--set-bid", "ORDER-123")
 					}
-					if scoped {
-						args = append(args, "--pi-key", "2251799813711000,2251799813711002")
-					}
+					args = append(args, selector...)
 					args = append(args, tc.flags...)
 					destination := "inherited"
 					if i%2 == 1 {
@@ -164,8 +199,14 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 					if tc.preparation {
 						expected = "job completion: preparation failed (invalid input); no changes applied"
 						require.Zero(t, writes.Load())
+						require.Zero(t, lookups.Load())
 					} else {
+						require.Equal(t, int32(1), discoveries.Load())
+						require.GreaterOrEqual(t, lookups.Load(), int32(4))
 						require.Equal(t, int32(4), writes.Load())
+					}
+					if upstream.path != "" {
+						require.Equal(t, int32(1), upstreamReads.Load())
 					}
 					require.Equal(t, int32(1), probes.Load())
 					records := bulkCompletionDiagnosticRecords(t, stderr, format)
@@ -218,13 +259,18 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 							require.NotContains(t, stdout, bad)
 						}
 					}
-					require.NotContains(t, stderr, "body-only-secret")
-					require.NotContains(t, stderr, "private.invalid")
-					require.NotContains(t, stderr, "leaseToken")
+					for _, marker := range []string{"body-only-secret", "private.invalid", "leaseToken", "lease-secret-value", "9007199254999999"} {
+						require.NotContains(t, stderr, marker)
+						if !tc.json {
+							require.NotContains(t, stdout, marker)
+						}
+					}
 					if tc.debug {
 						require.NotEmpty(t, debugs)
 						require.Contains(t, strings.Join(debugs, "\n"), "POST /v2/jobs/")
 						require.Contains(t, strings.Join(debugs, "\n"), "status=400")
+						require.Contains(t, strings.Join(debugs, "\n"), "correlation-id=safe-completion-correlation")
+						require.NotContains(t, strings.Join(debugs, "\n"), "request-id=")
 					} else {
 						require.Empty(t, debugs)
 						for _, bad := range []string{server.URL, "/v2/jobs/", "POST"} {

@@ -12,6 +12,7 @@ Started: 2026-12-11T05:41:56Z
 - `resolveJobProcessScope` attaches definition keys only after exhausted definition paging and instance keys only after exhausted collection selection. Mixed instance requests keep native definition constraints and pass version/tag through to instance discovery. An authoritative empty scope emits zero job pages and no page visitor callback.
 - `registerJobProcessScopeFlags` binds a command-local flag set. `changed()` reports explicit flags for key and action conflicts, and `parse` returns the typed scope for either consumer. A nil scope preserves legacy reads. For one unique explicit instance key, the read command uses the singular request field.
 - `searchJobsWithPaging` reuses the service visitor, including prompt-free sparse pages. Scoped progress omits raw backend totals. JSON failure includes earlier job rows when available and uses the original error exit class.
+- The terminal runner can capture PTY writes separately from process stdout and stderr. The job fixture uses this path to verify HTTP activity and durable diagnostics on a real configured terminal writer.
 
 ## Decisions
 
@@ -25,6 +26,7 @@ Started: 2026-12-11T05:41:56Z
 - Camunda 8.8/8.9 job observations use value types. Map missing empty definition fields to nil to preserve existing observations and fail only when scoped matching needs the missing fact.
 - The PATH-selected Go 1.26.10 lacks the vet binary. Use the complete cached toolchain at `$HOME/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.darwin-arm64/bin/go` if this recurs. Keep the clean environment from quickstart and fake-owned endpoints.
 - Strict instance continuation is enabled only for dependent job selection. Established process-instance commands retain their existing handling of missing totals. For job scopes, an explicit zero can prove emptiness, while a missing or null total cannot. A sparse cursor page advances the cursor without increasing the raw offset.
+- Exact upstream totals count distinct definition or instance identities. Fixtures may replay a row across pages, but should not inflate those totals. Job discovery still advances by the raw job page evidence.
 
 ## Reusable Commands
 
@@ -33,6 +35,7 @@ Started: 2026-12-11T05:41:56Z
 - Broader checks used `go test ./internal/domain ./internal/services/job/... ./c8volt/... -race -count=1` and `go test ./cmd -run 'Test.*(GetJobCommand|UpdateJobBulkCompletion|BulkCompletionDiagnosticLogging)' -count=1`.
 - For shared search changes, run the focused definition and instance search suites and the isolated full `go test ./... -race -count=1 -timeout=20m`. The existing `TestCancelProcessInstanceEmptySelectorOutput`, `TestDeleteProcessInstanceEmptySelectorOutput`, and `TestRequestRateMutationCompatibility` tests catch changes to legacy empty-page metadata.
 - CLI scope checks use `go test ./cmd -run 'Test.*(JobProcessScope|GetJobCommand|GetProcessInstance|CommandContract)' -count=1`. Reuse the job terminal runner for configured/inherited writers with genuine terminal stdin and separately captured stdout.
+- Run `TestOperatorHelpContract` and `TestAllCommandHelpStaysCompact` after changing command help. The full isolated `make test PKG=./...` run caught missing established wording that the feature-only tests did not select.
 
 ## Do Not Repeat
 
@@ -41,4 +44,4 @@ Started: 2026-12-11T05:41:56Z
 
 ## Current Handoff
 
-- Recheck dependencies in `tasks.md`. T005 is ready after T004 and is the only remaining task. Expand cross-command acceptance across routes, output modes, versions and scale, then run the clean repository race suite and record actual coverage in `quickstart.md`.
+- Feature complete; no handoff required.

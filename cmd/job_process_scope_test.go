@@ -62,37 +62,65 @@ func TestJobProcessScopeReadRoutes(t *testing.T) {
 	}
 }
 
-// TestJobProcessScopeReadEmptyModes verifies how exhausted upstream selections reach the ordinary result views.
+// emptyJobScope covers both kinds of authoritative emptiness and a resolved
+// nonempty scope whose job search ultimately finds no work.
+type emptyJobScope struct {
+	name, summary string
+	flags         []string
+	exchanges     []scopeReadExchange
+	jobPages      float64
+}
+
+// emptyJobScopes shares the same route evidence between inspection and completion.
+func emptyJobScopes() []emptyJobScope {
+	native := scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"processDefinitionId": "order"}, response: emptyScopedPage}
+	definitions := scopeReadExchange{path: "/v2/process-definitions/search", filter: map[string]any{"processDefinitionId": "order", "versionTag": "stable"}, response: emptyScopedPage}
+	instances := scopeReadExchange{path: "/v2/process-instances/search", filter: map[string]any{"state": "ACTIVE"}, response: emptyScopedPage}
+	resolved := definitions
+	resolved.response = `{"items":[{"processDefinitionKey":"2251799813712000","processDefinitionId":"order","versionTag":"stable","tenantId":"tenant-a"}],"page":{"totalItems":1}}`
+	resolvedJobs := native
+	resolvedJobs.filter = map[string]any{"processDefinitionId": "order", "processDefinitionKey": "2251799813712000"}
+	return []emptyJobScope{
+		{name: "native", summary: `bpmn-process-id="order"`, flags: []string{"-b", "order"}, exchanges: []scopeReadExchange{native}, jobPages: 1},
+		{name: "definition", summary: `bpmn-process-id="order"; pd-version-tag="stable"`, flags: []string{"-b", "order", "--pd-version-tag", "stable"}, exchanges: []scopeReadExchange{definitions}},
+		{name: "instance", summary: `pi-state="ACTIVE"`, flags: []string{"--pi-state", "active"}, exchanges: []scopeReadExchange{instances}},
+		{name: "resolved without jobs", summary: `bpmn-process-id="order"; pd-version-tag="stable"`, flags: []string{"-b", "order", "--pd-version-tag", "stable"}, exchanges: []scopeReadExchange{resolved, resolvedJobs}, jobPages: 1},
+	}
+}
+
+// TestJobProcessScopeReadEmptyModes proves exact empty read output across routes and versions.
 func TestJobProcessScopeReadEmptyModes(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		flags []string
-		want  string
-	}{
-		{name: "human", want: "found: 0\n"},
-		{name: "quiet", flags: []string{"--quiet"}},
-		{name: "keys", flags: []string{"--keys-only"}},
-		{name: "total", flags: []string{"--total"}, want: "0\n"},
-		{name: "quiet JSON", flags: []string{"--quiet", "--json", "--keys-only"}},
-		{name: "quiet keys", flags: []string{"--quiet", "--keys-only"}},
-		{name: "auto-confirm human", flags: []string{"--auto-confirm"}, want: "found: 0\n"},
-		{name: "automated JSON", flags: []string{"--automation", "--json"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := newScopeReadFixture(t, "8.9", scopeReadExchange{path: "/v2/process-instances/search", filter: map[string]any{"state": "ACTIVE"}, response: emptyScopedPage})
-			stdout, stderr := executeRootForJobTestWithSeparateOutputs(t, append([]string{"--config", cfg, "--tenant", "tenant-a", "get", "job", "--pi-state", "active"}, tt.flags...)...)
-			require.Empty(t, stderr)
-			if strings.Contains(tt.name, "JSON") {
-				decoder := json.NewDecoder(strings.NewReader(stdout))
-				var envelope ResultEnvelope[job.SearchResult]
-				require.NoError(t, decoder.Decode(&envelope))
-				require.Equal(t, OutcomeSucceeded, envelope.Outcome)
-				require.Equal(t, []job.Job{}, envelope.Payload.Items)
-				require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
-				return
+	for _, version := range []string{"8.8", "8.9", "8.10"} {
+		for _, route := range emptyJobScopes() {
+			for _, tt := range []struct {
+				name  string
+				flags []string
+				want  string
+			}{
+				{name: "human", want: "found: 0\n"},
+				{name: "quiet", flags: []string{"--quiet"}},
+				{name: "keys", flags: []string{"--keys-only"}},
+				{name: "total", flags: []string{"--total"}, want: "0\n"},
+				{name: "quiet JSON", flags: []string{"--quiet", "--json", "--keys-only"}},
+				{name: "quiet keys", flags: []string{"--quiet", "--keys-only"}},
+				{name: "auto-confirm human", flags: []string{"--auto-confirm"}, want: "found: 0\n"},
+				{name: "automated JSON", flags: []string{"--automation", "--json"}},
+			} {
+				t.Run(version+"/"+route.name+"/"+tt.name, func(t *testing.T) {
+					cfg := newScopeReadFixture(t, version, route.exchanges...)
+					args := append([]string{"--config", cfg, "--tenant", "tenant-a", "get", "job"}, route.flags...)
+					stdout, stderr := executeRootForJobTestWithSeparateOutputs(t, append(args, tt.flags...)...)
+					require.Empty(t, stderr)
+					if slices.Contains(tt.flags, "--json") {
+						envelope := decodeScopedJobEnvelope(t, stdout)
+						require.Equal(t, OutcomeSucceeded, envelope.Outcome)
+						require.Equal(t, []job.Job{}, envelope.Payload.Items)
+						return
+					}
+					require.Equal(t, tt.want, stdout)
+				})
 			}
-			require.Equal(t, tt.want, stdout)
-		})
+		}
 	}
 }
 
@@ -100,6 +128,7 @@ func TestJobProcessScopeReadEmptyModes(t *testing.T) {
 type scopeReadExchange struct {
 	path, response string
 	after          string
+	from, jobSize  int
 	filter         map[string]any
 	headers        http.Header
 	status         int
@@ -130,7 +159,11 @@ func newScopeReadFixture(t *testing.T, version string, exchanges ...scopeReadExc
 		}
 		var request struct {
 			Filter map[string]any
-			Page   struct{ After string }
+			Page   struct {
+				After       string
+				From, Limit int
+			}
+			Sort []map[string]string
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode %s: %v", r.URL.Path, err)
@@ -144,6 +177,14 @@ func newScopeReadFixture(t *testing.T, version string, exchanges ...scopeReadExc
 		}
 		if request.Page.After != exchange.after {
 			t.Errorf("request %d cursor: got %q, expected %q", index+1, request.Page.After, exchange.after)
+		}
+		if exchange.jobSize != 0 {
+			if request.Page.From != exchange.from || request.Page.Limit != exchange.jobSize {
+				t.Errorf("request %d page: got %+v, expected offset %d and size %d", index+1, request.Page, exchange.from, exchange.jobSize)
+			}
+			if !reflect.DeepEqual(request.Sort, []map[string]string{{"field": "jobKey", "order": "ASC"}}) {
+				t.Errorf("request %d job order: got %v, expected jobKey ASC", index+1, request.Sort)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		for name, values := range exchange.headers {
@@ -480,13 +521,33 @@ func TestJobProcessScopeReadVersionRestrictions(t *testing.T) {
 	}
 }
 
-// TestJobProcessScopeReadInstancePredicates checks the CLI-to-wire mapping for instance-only selectors and supporting incident lookups.
-func TestJobProcessScopeReadInstancePredicates(t *testing.T) {
+// TestJobProcessScopeInstancePredicateParity checks both command parsers, the
+// wire mapping, and the same job membership after supporting incident lookups.
+func TestJobProcessScopeInstancePredicateParity(t *testing.T) {
 	const owner = "2251799813711000"
 	jobRequest := scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"processInstanceKey": owner}, response: scopedJobPage}
+	check := func(t *testing.T, version string, selectors []string, upstream ...scopeReadExchange) {
+		t.Helper()
+		exchanges := append(upstream, jobRequest)
+		readCfg := newScopeReadFixture(t, version, exchanges...)
+		stdout, stderr := executeRootForJobTestWithSeparateOutputs(t, append([]string{"--config", readCfg, "--tenant", "tenant-a", "--keys-only", "get", "job"}, selectors...)...)
+		require.Equal(t, "2251799813711967\n", stdout)
+		require.Empty(t, stderr)
+		previewCfg := newScopeReadFixture(t, version, exchanges...)
+		preview, stderr := executeRootForJobTestWithSeparateOutputs(t, append([]string{"--config", previewCfg, "--tenant", "tenant-a", "--quiet", "--json", "update", "job", "--complete", "--dry-run"}, selectors...)...)
+		require.Empty(t, stderr)
+		envelope := decodeBulkCompletionEnvelope(t, preview)
+		require.Equal(t, "succeeded", envelope["outcome"])
+		payload := requireJSONObject(t, envelope["payload"])
+		candidates := payload["candidates"].([]any)
+		require.Len(t, candidates, 1)
+		require.Equal(t, strings.TrimSuffix(stdout, "\n"), requireJSONObject(t, candidates[0])["key"])
+	}
 	t.Run("business identity dates relationships variables and state", func(t *testing.T) {
 		const businessID = " literal,*, value "
-		cfg := newScopeReadFixture(t, "8.10", scopeReadExchange{
+		selectors := []string{"--bid", businessID, "--pi-state", "suspended", "--start-date-after", "2026-01-01", "--start-date-before", "2026-01-31",
+			"--roots-only", "--no-incidents-only", "--var-like", "customer=smith*"}
+		check(t, "8.10", selectors, scopeReadExchange{
 			path: "/v2/process-instances/search",
 			filter: map[string]any{
 				"businessId": businessID, "state": "SUSPENDED", "hasIncident": false,
@@ -494,26 +555,18 @@ func TestJobProcessScopeReadInstancePredicates(t *testing.T) {
 				"variables": []any{map[string]any{"name": "customer", "value": map[string]any{"$like": "smith*"}}},
 			},
 			response: `{"items":[{"processInstanceKey":"` + owner + `","businessId":"` + businessID + `","state":"SUSPENDED","hasIncident":false,"tenantId":"tenant-a","startDate":"2026-01-31T23:00:00Z"}],"page":{"totalItems":1}}`,
-		}, jobRequest)
-		stdout, stderr := executeRootForJobTestWithSeparateOutputs(t, "--config", cfg, "--tenant", "tenant-a", "--keys-only", "get", "job",
-			"--bid", businessID, "--pi-state", "suspended", "--start-date-after", "2026-01-01", "--start-date-before", "2026-01-31",
-			"--roots-only", "--no-incidents-only", "--var-like", "customer=smith*")
-		require.Equal(t, "2251799813711967\n", stdout)
-		require.Empty(t, stderr)
+		})
 	})
 
 	t.Run("direct incident details", func(t *testing.T) {
-		cfg := newScopeReadFixture(t, "8.9",
+		selectors := []string{"--direct-incidents-only", "--incident-error-type", "job_no_retries", "--incident-error-message", "blocked"}
+		check(t, "8.9", selectors,
 			scopeReadExchange{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
 			scopeReadExchange{
 				path:     "/v2/process-instances/" + owner + "/incidents/search",
 				filter:   map[string]any{"state": "ACTIVE", "errorType": "JOB_NO_RETRIES"},
 				response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"discovery BLOCKED"}],"page":{"totalItems":1}}`,
-			}, jobRequest)
-		stdout, stderr := executeRootForJobTestWithSeparateOutputs(t, "--config", cfg, "--tenant", "tenant-a", "--keys-only", "get", "job",
-			"--direct-incidents-only", "--incident-error-type", "job_no_retries", "--incident-error-message", "blocked")
-		require.Equal(t, "2251799813711967\n", stdout)
-		require.Empty(t, stderr)
+			})
 	})
 }
 

@@ -17,7 +17,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/grafvonb/c8volt/internal/exitcode"
 	"github.com/grafvonb/c8volt/testx"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/term"
@@ -384,14 +386,19 @@ func runJobCommandTerminal(t *testing.T, verb string, args []string, destination
 		env["C8VOLT_TERMINAL_JOB_STDIN"] = "1"
 	}
 	result := testx.NewCmdTerminalRunner().Run(t, testx.CmdTerminalRunRequest{
-		ScopeTestName: "TestJobCommandTerminalProcess",
-		Env:           env,
-		Exchanges:     exchanges,
+		ScopeTestName:         "TestJobCommandTerminalProcess",
+		Env:                   env,
+		Exchanges:             exchanges,
+		CaptureTerminalOutput: destination == "terminal",
 	})
 	if !result.Supported {
 		t.Skip(result.UnsupportedReason)
 	}
-	if destination != "" {
+	stderr := result.Stderr
+	if destination == "terminal" {
+		require.Empty(t, stderr, "diagnostics and activity must use the configured terminal writer")
+		stderr = strings.ReplaceAll(result.TerminalOutput, "\r\n", "\n")
+	} else if destination != "" {
 		captured, err := os.ReadFile(env["C8VOLT_TERMINAL_JOB_STDERR"])
 		require.NoError(t, err)
 		require.Equal(t, result.Stderr, string(captured), "all control text must use the effective command error writer")
@@ -403,7 +410,7 @@ func runJobCommandTerminal(t *testing.T, verb string, args []string, destination
 		require.NoError(t, err)
 		stdout = string(captured)
 	}
-	return stdout, result.Stderr, result.Err
+	return stdout, stderr, result.Err
 }
 
 // TestJobCommandTerminalProcess runs only as an isolated helper; real
@@ -427,7 +434,10 @@ func TestJobCommandTerminalProcess(t *testing.T) {
 	}
 	command, _, err := root.Find([]string{os.Getenv("C8VOLT_TERMINAL_JOB_VERB"), "job"})
 	require.NoError(t, err)
-	if destination := os.Getenv("C8VOLT_TERMINAL_JOB_DESTINATION"); destination != "" {
+	if destination := os.Getenv("C8VOLT_TERMINAL_JOB_DESTINATION"); destination == "terminal" {
+		// The runner opens the terminal's slave descriptor for read and write.
+		command.SetErr(os.Stdin)
+	} else if destination != "" {
 		capture, err := os.Create(os.Getenv("C8VOLT_TERMINAL_JOB_STDERR"))
 		require.NoError(t, err)
 		defer capture.Close()
@@ -452,6 +462,36 @@ func TestJobCommandTerminalProcess(t *testing.T) {
 	os.Exit(0)
 }
 
+// TestJobProcessScopeTerminalActivity proves actual HTTP activity and the one
+// durable failure record share the configured terminal without touching stdout.
+func TestJobProcessScopeTerminalActivity(t *testing.T) {
+	const key = "2251799813711967"
+	cfg := newScopeReadFixture(t, "8.10",
+		scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"processDefinitionId": "order"}, response: scopedJobPage,
+			// Hold the request past the activity writer's initial display delay.
+			observe: func() { time.Sleep(650 * time.Millisecond) }},
+		scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"jobKey": key}, response: scopedJobPage},
+		scopeReadExchange{path: "/v2/jobs/" + key + "/completion", status: 400, response: `{"title":"Bad Request","detail":"POST https://private.invalid body-marker lease-secret"}`},
+	)
+	args := []string{"--config", cfg, "--tenant", "tenant-a", "--no-version-check", "update", "job", "-b", "order", "--complete", "--auto-confirm"}
+	stdout, stderr, err := runBulkCompletionTerminal(t, args, "terminal", true, false, nil)
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, 2, exitErr.ExitCode())
+	require.Empty(t, stdout)
+	activity, records, ok := strings.Cut(stderr, "\r")
+	require.True(t, ok, stderr)
+	require.Empty(t, activity)
+	for _, marker := range []string{"private.invalid", "body-marker", "lease-secret", "POST", key} {
+		require.NotContains(t, stderr, marker)
+	}
+	lastFrame := strings.LastIndex(records, "\r")
+	require.GreaterOrEqual(t, lastFrame, 0)
+	require.Contains(t, records[:lastFrame], "searching jobs")
+	_, diagnostics := assertBulkCompletionHumanLogs(t, stdout, records[lastFrame+1:])
+	require.Equal(t, [][2]string{{"ERROR", "job completion: 1 unsatisfied job(s); bad request (HTTP 400): 1"}}, bulkCompletionDiagnosticRecords(t, diagnostics, "plain-time"))
+}
+
 // TestJobProcessScopeCompletionTerminal confirms the selected batch and keeps empty scopes prompt-free.
 func TestJobProcessScopeCompletionTerminal(t *testing.T) {
 	definition := scopeReadExchange{path: "/v2/process-definitions/search", filter: map[string]any{"processDefinitionId": "order", "versionTag": "stable"},
@@ -460,13 +500,17 @@ func TestJobProcessScopeCompletionTerminal(t *testing.T) {
 	recheck := scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"jobKey": "2251799813711967"}, response: scopedJobPage}
 	submit := scopeReadExchange{path: "/v2/jobs/2251799813711967/completion", status: 204}
 	for _, test := range []struct {
-		name, destination                                string
-		flags                                            []string
-		empty, preview, confirm, decline, auto, instance bool
+		name, destination                                     string
+		drift                                                 string
+		flags                                                 []string
+		empty, preview, confirm, decline, eof, auto, instance bool
 	}{
 		{name: "confirmed", destination: "configured", confirm: true},
 		{name: "active instance listener confirmed", destination: "configured", confirm: true, instance: true},
+		{name: "owner changed after approval", destination: "inherited", confirm: true, instance: true, drift: "owner"},
+		{name: "native facts changed after approval", destination: "configured", confirm: true, drift: "definition"},
 		{name: "declined", destination: "inherited", confirm: true, decline: true},
+		{name: "instance EOF", destination: "configured", confirm: true, decline: true, eof: true, instance: true},
 		{name: "quiet automation no wait", destination: "configured", flags: []string{"--quiet", "--automation", "--no-wait", "--json"}, auto: true},
 		{name: "empty interactive no wait", destination: "inherited", flags: []string{"--no-wait"}, empty: true},
 		{name: "empty quiet preview", destination: "configured", flags: []string{"--quiet", "--json", "--dry-run"}, empty: true, preview: true},
@@ -488,6 +532,12 @@ func TestJobProcessScopeCompletionTerminal(t *testing.T) {
 				discoveryPage.response = `{"items":[` + row + "," + outside + `],"page":{"totalItems":2}}`
 				recheckPage.response = `{"items":[` + row + `],"page":{"totalItems":1}}`
 			}
+			switch test.drift {
+			case "owner":
+				recheckPage.response = strings.Replace(recheckPage.response, "2251799813711000", "2251799813711001", 1)
+			case "definition":
+				recheckPage.response = strings.Replace(recheckPage.response, "2251799813712000", "2251799813712001", 1)
+			}
 			discoveryPage.observe = func() { discovered.Store(true) }
 			recheckPage.observe = func() { started.Store(true) }
 			sequence := []scopeReadExchange{upstream}
@@ -496,7 +546,10 @@ func TestJobProcessScopeCompletionTerminal(t *testing.T) {
 			} else {
 				sequence = append(sequence, discoveryPage)
 				if !test.decline {
-					sequence = append(sequence, recheckPage, submit)
+					sequence = append(sequence, recheckPage)
+					if test.drift == "" {
+						sequence = append(sequence, submit)
+					}
 				}
 			}
 			cfg := newScopeReadFixture(t, "8.9", sequence...)
@@ -511,7 +564,7 @@ func TestJobProcessScopeCompletionTerminal(t *testing.T) {
 				if test.decline {
 					answer = "n"
 				}
-				exchanges = []testx.CmdTerminalExchange{{Prompt: prompt, Response: answer, BeforeResponse: func(stdout, stderr string) {
+				exchanges = []testx.CmdTerminalExchange{{Prompt: prompt, Response: answer, EndOfInput: test.eof, BeforeResponse: func(stdout, stderr string) {
 					require.True(t, discovered.Load(), "approval requires completed discovery")
 					require.False(t, started.Load(), "job recheck must wait for approval")
 					require.Empty(t, stdout)
@@ -519,7 +572,7 @@ func TestJobProcessScopeCompletionTerminal(t *testing.T) {
 				}}}
 			}
 			out, stderr, err := runBulkCompletionTerminal(t, args, test.destination, true, false, exchanges)
-			if test.decline {
+			if test.decline || test.drift != "" {
 				var exitErr *exec.ExitError
 				require.ErrorAs(t, err, &exitErr)
 				require.NotZero(t, exitErr.ExitCode())
@@ -556,10 +609,129 @@ func TestJobProcessScopeCompletionTerminal(t *testing.T) {
 				require.Empty(t, errors)
 			} else if test.decline {
 				require.Equal(t, [][2]string{{"ERROR", "job completion: aborted by user; no changes applied"}}, bulkCompletionDiagnosticRecords(t, errors, "plain-time"))
+			} else if test.drift != "" {
+				require.Equal(t, [][2]string{{"ERROR", "job completion: 1 unsatisfied job(s); selection changed: 1"}}, bulkCompletionDiagnosticRecords(t, errors, "plain-time"))
 			} else {
 				require.Contains(t, messages, "outcome: finished; accepted 1")
 				require.Empty(t, errors)
 			}
 		})
+	}
+}
+
+// TestJobProcessScopeTerminalEmptyModes leaves real terminal stdin open without
+// input, so an accidental prompt cannot masquerade as an immediate abort.
+func TestJobProcessScopeTerminalEmptyModes(t *testing.T) {
+	for _, version := range []string{"8.8", "8.9", "8.10"} {
+		for _, route := range emptyJobScopes() {
+			for _, mode := range []struct {
+				name, destination string
+				flags             []string
+			}{
+				{name: "normal", destination: "configured"},
+				{name: "preview", destination: "inherited", flags: []string{"--dry-run"}},
+				{name: "no wait", destination: "inherited", flags: []string{"--no-wait"}},
+				{name: "quiet", destination: "configured", flags: []string{"--quiet", "--auto-confirm"}},
+				{name: "quiet preview JSON", destination: "configured", flags: []string{"--quiet", "--json", "--dry-run"}},
+				{name: "automation JSON", destination: "inherited", flags: []string{"--automation", "--json", "--no-wait"}},
+				{name: "auto-confirm JSON", destination: "configured", flags: []string{"--auto-confirm", "--json"}},
+			} {
+				t.Run(version+"/"+route.name+"/"+mode.name, func(t *testing.T) {
+					cfg := newScopeReadFixture(t, version, route.exchanges...)
+					args := append([]string{"--config", cfg, "--tenant", "tenant-a", "--no-indicator", "update", "job", "--complete"}, route.flags...)
+					stdout, stderr, err := runBulkCompletionTerminal(t, append(args, mode.flags...), mode.destination, true, false, nil)
+					require.NoError(t, err, stderr)
+					preview := slices.Contains(mode.flags, "--dry-run")
+					if slices.Contains(mode.flags, "--json") {
+						require.Empty(t, stderr)
+						envelope := decodeBulkCompletionEnvelope(t, stdout)
+						require.Equal(t, "succeeded", envelope["outcome"])
+						payload := requireJSONObject(t, envelope["payload"])
+						require.Equal(t, route.jobPages, payload["pageCount"])
+						require.Equal(t, float64(0), payload["observedCount"])
+						require.Equal(t, "exhausted", payload["completionReason"])
+						require.Equal(t, map[string]any{"selected": float64(0), "accepted": float64(0), "completed": float64(0), "unsatisfied": float64(0), "notStarted": float64(0)}, payload["counts"])
+						if preview {
+							require.Equal(t, "preview", payload["status"])
+							require.Equal(t, []any{}, payload["candidates"])
+							require.NotContains(t, payload, "outcomes")
+						} else {
+							require.Equal(t, "finished", payload["status"])
+							require.Equal(t, []any{}, payload["outcomes"])
+							require.NotContains(t, payload, "candidates")
+						}
+						return
+					}
+					messages, diagnostics := assertBulkCompletionHumanLogs(t, stdout, stderr)
+					require.Empty(t, diagnostics)
+					if slices.Contains(mode.flags, "--quiet") {
+						require.Empty(t, messages)
+						return
+					}
+					header, result := "job completion\n", "outcome: no matching jobs; no changes applied\n"
+					if preview {
+						header = "dry run: job completion\n"
+						result = "Completing a listener job acknowledges its work without executing its business logic.\noutcome: preview; no changes applied\n"
+					}
+					require.Equal(t, header+"filters: "+route.summary+"\nconfigured tenant: none\n--tenant \"tenant-a\" sets the tenant filter\nselection scope: tenant-a only\nselected job(s): 0\n"+result, messages)
+				})
+			}
+		}
+	}
+}
+
+// TestJobProcessScopeTerminalLateFailure proves an earlier match grants no
+// permission to prompt or mutate when later discovery fails.
+func TestJobProcessScopeTerminalLateFailure(t *testing.T) {
+	for _, route := range []struct {
+		name, version, path, row string
+		flags                    []string
+		candidates               int
+	}{
+		{name: "native jobs", version: "8.9", path: "/v2/jobs/search", row: scopedJobRow, flags: []string{"-b", "order"}, candidates: 1},
+		{name: "definition metadata", version: "8.8", path: "/v2/process-definitions/search", flags: []string{"-b", "order", "--pd-version-tag", "stable"},
+			row: `{"processDefinitionKey":"2251799813712000","processDefinitionId":"order","versionTag":"stable","tenantId":"tenant-a"}`},
+		{name: "instance membership", version: "8.10", path: "/v2/process-instances/search", flags: []string{"--pi-state", "active"},
+			row: `{"processInstanceKey":"2251799813711000","state":"ACTIVE","tenantId":"tenant-a"}`},
+	} {
+		for _, machine := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/json=%t", route.name, machine), func(t *testing.T) {
+				cfg := newScopeReadFixture(t, route.version,
+					scopeReadExchange{path: route.path, response: `{"items":[` + route.row + `],"page":{"totalItems":2,"endCursor":"more"}}`},
+					scopeReadExchange{path: route.path, after: "more", status: 503, response: `{"title":"Service Unavailable","detail":"POST https://private.invalid body-marker lease-secret"}`},
+				)
+				args := append([]string{"--config", cfg, "--tenant", "tenant-a", "--no-indicator", "update", "job", "--complete"}, route.flags...)
+				destination := "configured"
+				if machine {
+					args = append(args, "--json", "--automation", "--no-wait")
+					destination = "inherited"
+				}
+				stdout, stderr, err := runBulkCompletionTerminal(t, args, destination, true, false, nil)
+				var exitErr *exec.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				require.Equal(t, exitcode.Unavailable, exitErr.ExitCode())
+				if machine {
+					require.Empty(t, stderr)
+					envelope := decodeBulkCompletionEnvelope(t, stdout)
+					require.Equal(t, "failed", envelope["outcome"])
+					require.Equal(t, "unavailable", envelope["class"])
+					payload := requireJSONObject(t, envelope["payload"])
+					require.Equal(t, "preparation_failed", payload["status"])
+					require.NotContains(t, payload, "outcomes")
+					items := payload["candidates"].([]any)
+					require.Len(t, items, route.candidates)
+					if route.candidates == 1 {
+						require.Equal(t, "2251799813711967", requireJSONObject(t, items[0])["key"])
+					}
+				} else {
+					messages, diagnostics := assertBulkCompletionHumanLogs(t, stdout, stderr)
+					require.Contains(t, messages, fmt.Sprintf("preparation incomplete: %d observed candidate job(s); no changes applied", route.candidates))
+					require.Equal(t, [][2]string{{"ERROR", "job completion: preparation failed (unavailable); no changes applied"}}, bulkCompletionDiagnosticRecords(t, diagnostics, "plain-time"))
+					for _, marker := range []string{"POST", "private.invalid", "body-marker", "lease-secret", "Do you want to proceed?"} {
+						require.NotContains(t, stderr, marker)
+					}
+				}
+			})
+		}
 	}
 }
