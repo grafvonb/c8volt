@@ -40,6 +40,8 @@ state, --pi-state for process instance state, and --listener-event-type for
 the event that triggered a listener job. --pi-key accepts one or more owning
 instance keys and cannot be combined with process search predicates.
 --key performs an exact job lookup and excludes search filters.
+Process filters and multiple --pi-key values use literal job type, worker and
+element ID matching.
 
 Use --retries 0 to find jobs with no retries remaining. --batch-size sets the
 job page size, --limit caps matching jobs, and --total counts all matches.
@@ -68,6 +70,20 @@ func runGetJob(cmd *cobra.Command, scopeFlags *jobProcessScopeFlags) {
 	if err != nil {
 		failBeforeCli(cmd, err)
 	}
+	request := newGetJobSearchRequest(cmd)
+	request.ProcessScope = scope
+	if scope != nil {
+		if len(scope.Keys) == 1 {
+			// A single instance key keeps the original query path and output behavior.
+			request.ProcessInstanceKey = scope.Keys[0]
+			request.ProcessScope = nil
+		} else {
+			request.ElementInstanceKey, err = canonicalScopedJobElementKey(request.ElementInstanceKey)
+			if err != nil {
+				failBeforeCli(cmd, err)
+			}
+		}
+	}
 	cli, log, cfg, err := NewCli(cmd)
 	if err != nil {
 		handleNewCliError(cmd, log, cfg, fmt.Errorf("error creating c8volt client: %w", err))
@@ -84,13 +100,6 @@ func runGetJob(cmd *cobra.Command, scopeFlags *jobProcessScopeFlags) {
 			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render job: %w", err))
 		}
 		return
-	}
-	request := newGetJobSearchRequest(cmd)
-	request.ProcessScope = scope
-	// A single instance key keeps the original query path and output behavior.
-	if scope != nil && len(scope.Keys) == 1 {
-		request.ProcessInstanceKey = scope.Keys[0]
-		request.ProcessScope = nil
 	}
 	if flagGetJobTotal {
 		total, err := searchJobsTotal(cmd, cli, request)
@@ -151,7 +160,8 @@ func init() {
 // validateGetJobFlags checks job search controls and excludes them from exact lookups.
 func validateGetJobFlags(cmd *cobra.Command, scopeFlags ...string) error {
 	searchFlags := append(changedGetJobSearchFlags(cmd), scopeFlags...)
-	if strings.TrimSpace(flagGetJobKey) != "" && len(searchFlags) > 0 {
+	explicitKeyWithScope := len(scopeFlags) > 0 && cmd != nil && cmd.Flags().Changed("key")
+	if len(searchFlags) > 0 && (strings.TrimSpace(flagGetJobKey) != "" || explicitKeyWithScope) {
 		return mutuallyExclusiveFlagsf("--key cannot be combined with job search filters: %s", strings.Join(searchFlags, ", "))
 	}
 	if err := validateGetJobSearchFlags(cmd); err != nil {

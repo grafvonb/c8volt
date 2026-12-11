@@ -17,9 +17,10 @@ Inherited --timeout controls HTTP requests only. Use --complete to complete a
 job, --fail with --set-retries to fail it, or --throw-bpmn-error with
 --set-error-code to report a BPMN error. Add --set-error-message for context.
 
-Completion accepts explicit job keys or search filters. Job and process filters
-combine with AND. Use --state for jobs and --pi-state for process instances.
---retries matches an exact count, including zero. Other actions require one key.
+Completion accepts job keys or filters. Job and process filters combine with
+AND. --state selects jobs and --pi-state selects instances. Scoped job type,
+worker and element ID filters match literally. --retries matches job retries,
+including zero. Other actions require one key.
 
 Inspection and update discover jobs independently. Job selection and process
 membership for an update are frozen before confirmation. Update then rechecks

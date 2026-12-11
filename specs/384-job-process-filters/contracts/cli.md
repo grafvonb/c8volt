@@ -24,6 +24,8 @@ Enrichment/display switches, process-specific result controls, and `--has-user-t
 
 Explicit instance keys cannot combine with process search predicates. Both forms may combine with job predicates. Explicit job `--key`/stdin cannot combine with these search selectors. Process selectors are rejected for scalar retry/timeout/failure/BPMN-error updates. A genuine process predicate alone qualifies completion; controls alone and neutral `--pi-state all` alone do not enable unqualified completion.
 
+An explicitly supplied job `--key` conflicts with process selectors even when its value is blank. With process search filters or multiple owning instances, both commands match nonempty job type, worker and element ID values literally, including whitespace, and normalize validated element-instance keys to positive decimal form.
+
 ## Native and discovery routing
 
 Both commands share a service-owned classifier. `-b` / `--bpmn-process-id` maps to native job `processDefinitionId`; `--pd-key` maps to native `processDefinitionKey`. These direct routes make no definition/instance/incident lookup or existence probe. Definition version/tag-only selectors resolve matching definition keys and then use the native job key filter, still with no instance discovery.

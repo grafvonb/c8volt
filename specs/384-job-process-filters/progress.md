@@ -191,3 +191,31 @@ Started: 2026-12-11 06:41:57
 - The first full run caught an operator-help regression. Restored the established wording and regenerated the CLI reference. Focused acceptance, help and race checks passed, and the isolated full race suite passed on rerun.
 - Real Camunda execution remains unverified. Terminal tests ran on macOS.
 ---
+
+---
+## Iteration 1 - 2026-12-11 14:56
+**Work Unit**: Phase 7 Convergence (T006), completed. Align scoped job selection and key validation.
+**Tasks Completed**:
+- [x] T006: Match literal job predicates consistently in inspection, count, preview and execution, and reject blank explicit job keys with process selectors.
+**Tasks Remaining in Work Unit**: 0 in T006. T007–T009 remain in Phase 7.
+**Commit**: This work-unit commit
+**Files Changed**:
+- README.md
+- cmd/get_job.go
+- cmd/job_process_scope.go
+- cmd/job_process_scope_test.go
+- cmd/update_job.go
+- cmd/update_job_batch.go
+- cmd/update_job_request_test.go
+- docs/cli/c8volt_get_job.md
+- docs/cli/c8volt_update_job.md
+- docs/index.md
+- specs/384-job-process-filters/contracts/cli.md
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+**Learnings**:
+- The regressions reproduced a missing whitespace-only completion predicate, a padded element-instance key reaching inspection unchanged, and a blank explicit job key reaching job search.
+- Isolated command fixtures proved predicate, cap and count parity. Only the matching job was submitted. Rechecks rejected changed predicates before submission. Both blank-key forms returned the invalid-input exit and one configured ERROR with zero backend requests.
+- Focused command, matcher, facade and help checks and the full isolated `make test PKG=./...` race suite passed. CLI help and README docs were regenerated. Engine behavior remains unverified.
+---

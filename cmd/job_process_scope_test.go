@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -223,6 +225,7 @@ func TestJobProcessScopeReadInvalidInput(t *testing.T) {
 		{[]string{"--parent-key", "broken"}, "--parent-key value"},
 		{[]string{"--pi-state", "created"}, "invalid value for --pi-state"},
 		{[]string{"--state", "active"}, "invalid value for --state"},
+		{[]string{"-b", "order", "--element-instance-key", "0000000000000000"}, "is not a valid key"},
 		{[]string{"--bid", ""}, "--bid requires a nonempty"},
 		{[]string{"--roots-only", "--children-only"}, "using both --children-only and --roots-only"},
 		{[]string{"--incidents-only", "--no-incidents-only"}, "using --incidents-only"},
@@ -265,6 +268,142 @@ func TestJobProcessScopeReadInvalidInput(t *testing.T) {
 				require.Equal(t, "ERROR", records[0][0])
 				require.Contains(t, records[0][1], tt.want)
 			}
+		})
+	}
+}
+
+// TestJobProcessScopeExplicitBlankKey verifies the production exit and logger
+// for conflicting key flags, before any backend request.
+func TestJobProcessScopeExplicitBlankKey(t *testing.T) {
+	for _, tt := range []struct {
+		command []string
+		want    string
+	}{
+		{[]string{"get", "job"}, "--key cannot be combined"},
+		{[]string{"update", "job", "--complete"}, "without explicit job keys"},
+	} {
+		for _, key := range []string{"", " \t "} {
+			t.Run(fmt.Sprintf("%s/%q", tt.command[0], key), func(t *testing.T) {
+				server := newIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					t.Errorf("unexpected backend request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}))
+				t.Cleanup(server.Close)
+				cfg := writeTestConfigForVersion(t, server.URL, "8.9")
+				args := append([]string{"--config", cfg}, tt.command...)
+				args = append(args, "-b", "order", "--key", key)
+				encoded, err := json.Marshal(args)
+				require.NoError(t, err)
+				capture := filepath.Join(t.TempDir(), "diagnostics.log")
+				stdout, stderr, err := testx.RunCmdSubprocessSeparate(t, "TestFlagIntentMigrationProductionHelper", map[string]string{
+					"C8VOLT_TEST_ARGS": string(encoded), "C8VOLT_TEST_DESTINATION": "leaf", "C8VOLT_TEST_CAPTURE": capture,
+				})
+				var failed *exec.ExitError
+				require.ErrorAs(t, err, &failed)
+				require.Equal(t, exitcode.InvalidArgs, failed.ExitCode())
+				require.Empty(t, stdout)
+				require.Empty(t, stderr)
+				diagnostics, err := os.ReadFile(capture)
+				require.NoError(t, err)
+				records := bulkCompletionDiagnosticRecords(t, string(diagnostics), "plain-time")
+				require.Len(t, records, 1)
+				require.Equal(t, "ERROR", records[0][0])
+				require.Contains(t, records[0][1], tt.want)
+			})
+		}
+	}
+}
+
+// TestJobProcessScopeJobPredicateParity checks exact predicates through count,
+// capped selection, preview, and rechecks before submission.
+func TestJobProcessScopeJobPredicateParity(t *testing.T) {
+	const first, second = "2251799813711967", "2251799813711968"
+	for _, tt := range []struct {
+		name    string
+		options []string
+		filter  map[string]string
+	}{
+		{
+			name: "whitespace job type", options: []string{"--type", " "},
+			filter: map[string]string{"type": " "},
+		},
+		{
+			name: "padded literals and padded element key",
+			options: []string{"--type", " cleanup ", "--worker", " worker ", "--element-id", " task ",
+				"--element-instance-key", " 2251799813711001 "},
+			filter: map[string]string{"type": " cleanup ", "worker": " worker ", "elementId": " task ",
+				"elementInstanceKey": "2251799813711001"},
+		},
+		{
+			name: "canonical element key", options: []string{"--element-instance-key", "2251799813711001"},
+			filter: map[string]string{"elementInstanceKey": "2251799813711001"},
+		},
+		{
+			name: "zero-padded element key", options: []string{"--element-instance-key", "0000000000000042"},
+			filter: map[string]string{"elementInstanceKey": "42"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			filter := map[string]any{"processDefinitionId": "order"}
+			row := strings.TrimSuffix(scopedJobRow, "}")
+			for field, value := range tt.filter {
+				filter[field] = value
+				row += fmt.Sprintf(",%q:%q", field, value)
+			}
+			row += "}"
+			var rows []string
+			var drifted string
+			for i, field := range []string{"type", "worker", "elementId", "elementInstanceKey"} {
+				if value, ok := tt.filter[field]; ok {
+					controlValue := strings.TrimSpace(value)
+					if field == "elementInstanceKey" {
+						controlValue = "2251799813711002"
+					}
+					control := strings.Replace(row, fmt.Sprintf("%q:%q", field, value), fmt.Sprintf("%q:%q", field, controlValue), 1)
+					if drifted == "" {
+						drifted = control
+					}
+					rows = append(rows, strings.Replace(control, first, strconv.FormatInt(2251799813711960+int64(i), 10), 1))
+				}
+			}
+			rows = append(rows, row, strings.Replace(row, first, second, 1))
+			discovery := scopeReadExchange{path: "/v2/jobs/search", filter: filter,
+				response: fmt.Sprintf(`{"items":[%s],"page":{"totalItems":%d}}`, strings.Join(rows, ","), len(rows))}
+			run := func(exchanges []scopeReadExchange, args ...string) string {
+				t.Helper()
+				cfg := newScopeReadFixture(t, "8.9", exchanges...)
+				args = append(append([]string{"--config", cfg, "--tenant", "tenant-a"}, args...), "-b", "order")
+				stdout, stderr := executeRootForJobTestWithSeparateOutputs(t, append(args, tt.options...)...)
+				require.Empty(t, stderr)
+				return stdout
+			}
+			require.Equal(t, first+"\n"+second+"\n", run([]scopeReadExchange{discovery}, "get", "job", "--keys-only"))
+			require.Equal(t, first+"\n", run([]scopeReadExchange{discovery}, "get", "job", "--keys-only", "--limit", "1"))
+			require.Equal(t, "2\n", run([]scopeReadExchange{discovery}, "get", "job", "--total"))
+
+			preview := run([]scopeReadExchange{discovery}, "update", "job", "--complete", "--quiet", "--json", "--dry-run", "--limit", "1")
+			payload := requireJSONObject(t, decodeBulkCompletionEnvelope(t, preview)["payload"])
+			require.Equal(t, true, payload["limited"])
+			candidates := payload["candidates"].([]any)
+			require.Len(t, candidates, 1)
+			require.Equal(t, first, requireJSONObject(t, candidates[0])["key"])
+
+			lookup := scopeReadExchange{path: "/v2/jobs/search", filter: map[string]any{"jobKey": first},
+				response: `{"items":[` + row + `],"page":{"totalItems":1}}`}
+			submit := scopeReadExchange{path: "/v2/jobs/" + first + "/completion", status: http.StatusNoContent}
+			executed := run([]scopeReadExchange{discovery, lookup, submit}, "update", "job", "--complete",
+				"--quiet", "--json", "--auto-confirm", "--no-wait", "--limit", "1")
+			require.Equal(t, "accepted", decodeBulkCompletionEnvelope(t, executed)["outcome"])
+
+			lookup.response = `{"items":[` + drifted + `],"page":{"totalItems":1}}`
+			cfg := newScopeReadFixture(t, "8.9", discovery, lookup)
+			args := []string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete",
+				"--quiet", "--json", "--auto-confirm", "--no-wait", "--limit", "1", "-b", "order"}
+			stdout, stderr, err := runBulkCompletionTerminal(t, append(args, tt.options...), "configured", true, false, nil)
+			require.Empty(t, stderr)
+			payload = requireCompletionAcceptanceFailure(t, stdout, err)
+			outcome := requireJSONObject(t, requireCompletionAcceptancePartition(t, payload, []string{first})[0])
+			require.Equal(t, "scope_changed", outcome["reason"])
 		})
 	}
 }

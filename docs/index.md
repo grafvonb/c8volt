@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-27-g528200af-dirty`, commit `528200af`, built `2026-12-11T07:47:47Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-29-gc74b9cf6-dirty`, commit `c74b9cf6`, built `2026-12-11T10:29:38Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -89,6 +89,8 @@ c8volt get job --pi-key 2251799813711000,2251799813711001 --state created --keys
 ```
 
 Job and process filters combine with AND. Use `--state` for job state and `--pi-state` for instance state. An active instance can own a listener for the `CANCELING` event. Use `--pi-key` for explicit owning instances, or use process search filters such as `-b`, `--pd-key`, `--pi-state`, or variables. `--pd-version` and `--pd-version-tag` require `-b`. `--limit` caps matching jobs and `--total` counts them across pages. An exhausted empty scope returns an empty result. Incomplete discovery fails the command.
+
+When using process search filters or multiple owning instances, both commands match job type, worker and element ID literally, including surrounding whitespace.
 
 Manual task-listener completion skips its handler. Job inspection and a later update select jobs independently, so the matching set can change. An update finishes discovery and freezes process membership and selected job keys before confirmation. It rechecks each selected job before completion.
 

@@ -17,6 +17,8 @@ state, --pi-state for process instance state, and --listener-event-type for
 the event that triggered a listener job. --pi-key accepts one or more owning
 instance keys and cannot be combined with process search predicates.
 --key performs an exact job lookup and excludes search filters.
+Process filters and multiple --pi-key values use literal job type, worker and
+element ID matching.
 
 Use --retries 0 to find jobs with no retries remaining. --batch-size sets the
 job page size, --limit caps matching jobs, and --total counts all matches.

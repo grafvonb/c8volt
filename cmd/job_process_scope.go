@@ -249,3 +249,16 @@ func parseJobProcessKeys(values []string) ([]string, error) {
 	}
 	return toolx.UniqueSlice(keys), nil
 }
+
+// canonicalScopedJobElementKey normalizes a key already checked by
+// validateJobSearchPredicates, matching the completion service's decimal form.
+func canonicalScopedJobElementKey(value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	key := strings.TrimLeft(strings.TrimSpace(value), "0")
+	if key == "" {
+		return "", invalidFlagValuef("--element-instance-key value %q is not a valid key", value)
+	}
+	return key, nil
+}

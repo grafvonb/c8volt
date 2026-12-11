@@ -13,6 +13,8 @@ Started: 2026-12-11T05:41:56Z
 - `registerJobProcessScopeFlags` binds a command-local flag set. `changed()` reports explicit flags for key and action conflicts, and `parse` returns the typed scope for either consumer. A nil scope preserves legacy reads. For one unique explicit instance key, the read command uses the singular request field.
 - `searchJobsWithPaging` reuses the service visitor, including prompt-free sparse pages. Scoped progress omits raw backend totals. JSON failure includes earlier job rows when available and uses the original error exit class.
 - The terminal runner can capture PTY writes separately from process stdout and stderr. The job fixture uses this path to verify HTTP activity and durable diagnostics on a real configured terminal writer.
+- Scoped job flags preserve literal type, worker and BPMN element ID values. Both commands validate the element-instance key and use canonical positive decimal form before entering the shared matcher. Nil scope and singular `--pi-key` retain the legacy parsing paths.
+- For process-selector conflicts, an explicit `--key` is detected by flag presence. Use the production `Execute()` entry point to test update argument failures through migration reporting and the configured logger.
 
 ## Decisions
 
@@ -44,4 +46,5 @@ Started: 2026-12-11T05:41:56Z
 
 ## Current Handoff
 
-- Feature complete; no handoff required.
+- T007 is next in Phase 7 (Convergence). Recheck dependencies in `tasks.md`, then prove complete per-instance direct-incident paging in Camunda 8.8 and 8.9 with isolated fakes.
+- The convergence order places T008 after T007 and T009 after T008.

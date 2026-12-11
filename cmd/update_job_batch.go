@@ -62,16 +62,23 @@ func parseUpdateJobBatchRequest(cmd *cobra.Command, explicit *job.CompletionSele
 // letting search controls silently truncate explicit inputs.
 func parseUpdateJobSearchSelection(cmd *cobra.Command) (job.CompletionSelection, error) {
 	fs := cmd.Flags()
-	value := func(name string) string { v, _ := fs.GetString(name); return strings.TrimSpace(v) }
-	filter := job.CompletionFilter{State: value("state"), Type: value("type"), ElementInstanceKey: value("element-instance-key"), ElementId: value("element-id"), Worker: value("worker"), Kind: value("kind"), ListenerEventType: value("listener-event-type")}
-	if fs.Changed("retries") {
-		retries := flagUpdateJobRetries
-		filter.Retries = &retries
-	}
 	scopeFlags := jobProcessScopeFlags{flags: fs}
 	scope, err := scopeFlags.parse(cmd)
 	if err != nil {
 		return job.CompletionSelection{}, err
+	}
+	scoped := scope != nil && len(scope.Keys) != 1
+	value := func(name string) string {
+		v, _ := fs.GetString(name)
+		if scoped {
+			return v
+		}
+		return strings.TrimSpace(v)
+	}
+	filter := job.CompletionFilter{State: value("state"), Type: value("type"), ElementInstanceKey: value("element-instance-key"), ElementId: value("element-id"), Worker: value("worker"), Kind: value("kind"), ListenerEventType: value("listener-event-type")}
+	if fs.Changed("retries") {
+		retries := flagUpdateJobRetries
+		filter.Retries = &retries
 	}
 	if scope != nil && len(scope.Keys) == 1 {
 		filter.ProcessInstanceKey = scope.Keys[0]
@@ -82,6 +89,12 @@ func parseUpdateJobSearchSelection(cmd *cobra.Command) (job.CompletionSelection,
 	}
 	if err := validateJobSearchPredicates(job.SearchRequest{State: filter.State, ProcessInstanceKey: filter.ProcessInstanceKey, ElementInstanceKey: filter.ElementInstanceKey, Retries: filter.Retries, Kind: filter.Kind, ListenerEventType: filter.ListenerEventType}); err != nil {
 		return job.CompletionSelection{}, err
+	}
+	if scoped {
+		filter.ElementInstanceKey, err = canonicalScopedJobElementKey(filter.ElementInstanceKey)
+		if err != nil {
+			return job.CompletionSelection{}, err
+		}
 	}
 	filter.State = normalizedJobState(filter.State)
 	filter.Kind = normalizedJobKind(filter.Kind)
