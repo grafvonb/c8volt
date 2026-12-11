@@ -24,6 +24,7 @@ Started: 2026-12-11T05:41:56Z
 
 ## Gotchas
 
+- Camunda 8.8/8.9 per-instance incident paging distinguishes an explicit wire zero from missing totals. It uses raw rows for offset advancement and unique raw keys for exhaustion. A capped terminal probe needs more observations than the reported lower bound. Keep 8.8 local filtering and 8.9 server pushdown while validating continuation before using any matches.
 - Job scopes default direct incident selection to ACTIVE only when `--direct-incidents-only` is active. The parser resolves both date families from a single clock reading. `--pi-state all` remains neutral and does not qualify scoped completion on its own.
 - Camunda 8.8/8.9 job observations use value types. Map missing empty definition fields to nil to preserve existing observations and fail only when scoped matching needs the missing fact.
 - The PATH-selected Go 1.26.10 lacks the vet binary. Use the complete cached toolchain at `$HOME/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.10.darwin-arm64/bin/go` if this recurs. Keep the clean environment from quickstart and fake-owned endpoints.
@@ -46,5 +47,5 @@ Started: 2026-12-11T05:41:56Z
 
 ## Current Handoff
 
-- T007 is next in Phase 7 (Convergence). Recheck dependencies in `tasks.md`, then prove complete per-instance direct-incident paging in Camunda 8.8 and 8.9 with isolated fakes.
-- The convergence order places T008 after T007 and T009 after T008.
+- T008 is next in Phase 7 (Convergence). Recheck dependencies in `tasks.md`, then validate explicit wire totals for scoped job pages across versions and per-instance incident pages in Camunda 8.10.
+- T009 depends on T008.

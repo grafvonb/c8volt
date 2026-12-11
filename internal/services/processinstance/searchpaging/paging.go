@@ -202,6 +202,12 @@ func Advance(current d.ProcessInstancePageRequest, cursor string, rawCount int, 
 	return advancePage(current, cursor, rawCount, seen, false)
 }
 
+// AdvanceExplicit advances only with new raw rows or a new cursor, keeping the
+// raw offset on sparse cursor pages.
+func AdvanceExplicit(current d.ProcessInstancePageRequest, cursor string, rawCount int, seen map[string]struct{}) (d.ProcessInstancePageRequest, error) {
+	return advancePage(current, cursor, rawCount, seen, true)
+}
+
 // advancePage keeps a sparse cursor's raw position for discovery that requires explicit proof.
 func advancePage(current d.ProcessInstancePageRequest, cursor string, rawCount int, seen map[string]struct{}, requireExplicit bool) (d.ProcessInstancePageRequest, error) {
 	advance := int64(rawCount)

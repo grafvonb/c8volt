@@ -16,6 +16,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/httpc"
+	"github.com/grafvonb/c8volt/internal/services/incident/searchpaging"
 	"github.com/grafvonb/c8volt/internal/services/incident/waiter"
 	"github.com/grafvonb/c8volt/internal/services/incidentfilter"
 	"github.com/grafvonb/c8volt/toolx"
@@ -211,30 +212,6 @@ func minPositiveIncidentSearchSize(batchSize int32, limit int32) int {
 	return int(batchSize)
 }
 
-func filterIncidentResults(key string, tenant string, state string, errorType string, errorMessage string, items []camundav88.IncidentResult) []d.ProcessInstanceIncidentDetail {
-	out := make([]d.ProcessInstanceIncidentDetail, 0, len(items))
-	for _, raw := range items {
-		item := fromIncidentResult(raw)
-		if item.ProcessInstanceKey != key {
-			continue
-		}
-		if tenant != "" && item.TenantId != tenant {
-			continue
-		}
-		if !incidentStateMatches(state, item.State) {
-			continue
-		}
-		if !incidentfilter.ErrorTypeMatches(errorType, string(item.ErrorType)) {
-			continue
-		}
-		if !incidentfilter.ErrorMessageContains(errorMessage, item.ErrorMessage) {
-			continue
-		}
-		out = append(out, item)
-	}
-	return out
-}
-
 func filterIncidentSearchResults(filter d.IncidentFilter, tenant string, items []camundav88.IncidentResult) []d.ProcessInstanceIncidentDetail {
 	out := make([]d.ProcessInstanceIncidentDetail, 0, len(items))
 	for _, raw := range items {
@@ -385,42 +362,36 @@ func incidentKeyMatches(keys []string, got string) bool {
 	return false
 }
 
+// searchProcessInstanceIncidentsPages maps each scoped response before validating
+// raw continuation and applying the version's local filters.
 func (s *Service) searchProcessInstanceIncidentsPages(ctx context.Context, key string, tenant string, callCfg *services.CallCfg) ([]d.ProcessInstanceIncidentDetail, error) {
-	const pageSize int32 = 1000
-	var out []d.ProcessInstanceIncidentDetail
-	for from := int32(0); ; {
-		page := newSearchQueryPageRequest(d.ProcessInstancePageRequest{From: from, Size: pageSize})
-		body := camundav88.SearchProcessInstanceIncidentsJSONRequestBody{
-			Page: &page,
-		}
+	return searchpaging.SearchInstance(ctx, func(req d.IncidentPageRequest) (searchpaging.InstancePage, error) {
+		page := newIncidentSearchQueryPageRequest(req)
+		body := camundav88.SearchProcessInstanceIncidentsJSONRequestBody{Page: &page}
 		resp, err := s.cc.SearchProcessInstanceIncidentsWithResponse(ctx, key, body)
 		if err != nil {
-			return nil, err
+			return searchpaging.InstancePage{}, err
 		}
 		payload, err := common.RequirePayload(resp.HTTPResponse, resp.Body, resp.JSON200)
 		if err != nil {
-			return nil, err
+			return searchpaging.InstancePage{}, err
 		}
-		out = append(out, filterIncidentResults(key, tenant, callCfg.IncidentState, callCfg.IncidentErrorType, callCfg.IncidentErrorMessage, toolx.Deref(payload.Items, nil))...)
-		if !incidentSearchHasMore(payload.Page, from, len(toolx.Deref(payload.Items, nil)), pageSize) {
-			return out, nil
+		if !common.SearchPageTotalKnown(resp.Body) {
+			return searchpaging.InstancePage{}, fmt.Errorf("%w: missing process-instance incident search total", d.ErrMalformedResponse)
 		}
-		from += int32(len(toolx.Deref(payload.Items, nil)))
-	}
-}
-
-func incidentSearchHasMore(page camundav88.SearchQueryPageResponse, from int32, itemCount int, pageSize int32) bool {
-	if itemCount == 0 && page.TotalItems > int64(from)+int64(pageSize) {
-		return true
-	}
-	if itemCount == 0 {
-		return false
-	}
-	visibleCount := int64(from) + int64(itemCount)
-	if page.TotalItems > visibleCount {
-		return true
-	}
-	return toolx.Deref(page.HasMoreTotalItems, false) && itemCount >= int(pageSize)
+		return searchpaging.InstancePage{
+			Items:     toolx.MapSlice(toolx.Deref(payload.Items, nil), fromIncidentResult),
+			Total:     payload.Page.TotalItems,
+			Capped:    toolx.Deref(payload.Page.HasMoreTotalItems, false),
+			EndCursor: toolx.Deref(payload.Page.EndCursor, ""),
+		}, nil
+	}, func(item d.ProcessInstanceIncidentDetail) bool {
+		return item.ProcessInstanceKey == key &&
+			(tenant == "" || item.TenantId == tenant) &&
+			incidentStateMatches(callCfg.IncidentState, item.State) &&
+			incidentfilter.ErrorTypeMatches(callCfg.IncidentErrorType, string(item.ErrorType)) &&
+			incidentfilter.ErrorMessageContains(callCfg.IncidentErrorMessage, item.ErrorMessage)
+	})
 }
 
 func incidentSearchOverflowState(page camundav88.SearchQueryPageResponse, req d.IncidentPageRequest, itemCount int) d.ProcessInstanceOverflowState {
@@ -464,16 +435,7 @@ func (s *Service) WaitForProcessInstanceIncidentsResolved(ctx context.Context, p
 	return waiter.WaitForProcessInstanceIncidentsResolved(ctx, s, s.cfg, s.log, processInstanceKey, incidentKeys, opts...)
 }
 
-// newSearchQueryPageRequest builds the v8.8 page request for incident lookups.
-func newSearchQueryPageRequest(pageReq d.ProcessInstancePageRequest) camundav88.SearchQueryPageRequest {
-	page := camundav88.SearchQueryPageRequest{}
-	_ = page.FromOffsetPagination(camundav88.OffsetPagination{
-		From:  &pageReq.From,
-		Limit: &pageReq.Size,
-	})
-	return page
-}
-
+// newIncidentSearchQueryPageRequest uses one wire pagination mode at a time.
 func newIncidentSearchQueryPageRequest(pageReq d.IncidentPageRequest) camundav88.SearchQueryPageRequest {
 	page := camundav88.SearchQueryPageRequest{}
 	if pageReq.After != "" {

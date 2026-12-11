@@ -735,3 +735,31 @@ func TestJobProcessScopeTerminalLateFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestJobProcessScopeTerminalIncidentLateFailure requires a later lookup even
+// after finding a direct match, and proves no job requests or prompts follow it.
+func TestJobProcessScopeTerminalIncidentLateFailure(t *testing.T) {
+	const owner = "2251799813711000"
+	const incidents = "/v2/process-instances/" + owner + "/incidents/search"
+	for _, version := range []string{"8.8", "8.9"} {
+		t.Run(version, func(t *testing.T) {
+			cfg := newScopeReadFixture(t, version,
+				scopeReadExchange{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
+				scopeReadExchange{path: incidents, response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"blocked"}],"page":{"totalItems":2,"endCursor":"later-incident"}}`},
+				scopeReadExchange{path: incidents, after: "later-incident", status: http.StatusServiceUnavailable,
+					response: `{"title":"Service Unavailable","detail":"POST https://private.invalid body-marker lease-secret"}`},
+			)
+			args := []string{"--config", cfg, "--tenant", "tenant-a", "--no-indicator", "update", "job", "--complete", "--direct-incidents-only", "--incident-error-message", "blocked"}
+			stdout, stderr, err := runBulkCompletionTerminal(t, args, "configured", true, false, nil)
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, exitcode.Unavailable, exitErr.ExitCode(), stderr)
+			messages, diagnostics := assertBulkCompletionHumanLogs(t, stdout, stderr)
+			require.Contains(t, messages, "preparation incomplete: 0 observed candidate job(s); no changes applied")
+			require.Equal(t, [][2]string{{"ERROR", "job completion: preparation failed (unavailable); no changes applied"}}, bulkCompletionDiagnosticRecords(t, diagnostics, "plain-time"))
+			for _, marker := range []string{"Do you want to proceed?", "POST", "private.invalid", "body-marker", "lease-secret", "later-incident"} {
+				require.NotContains(t, stderr, marker)
+			}
+		})
+	}
+}

@@ -219,3 +219,29 @@ Started: 2026-12-11 06:41:57
 - Isolated command fixtures proved predicate, cap and count parity. Only the matching job was submitted. Rechecks rejected changed predicates before submission. Both blank-key forms returned the invalid-input exit and one configured ERROR with zero backend requests.
 - Focused command, matcher, facade and help checks and the full isolated `make test PKG=./...` race suite passed. CLI help and README docs were regenerated. Engine behavior remains unverified.
 ---
+
+---
+## Iteration 2 - 2026-12-11 15:09
+**Work Unit**: Phase 7 Convergence (T007), completed. Require direct-incident discovery to finish before it establishes scoped job membership.
+**Tasks Completed**:
+- [x] T007: Exhaust per-instance incident searches on Camunda 8.8 and 8.9 before selecting jobs.
+**Tasks Remaining in Work Unit**: 0 in T007. T008 and T009 remain in Phase 7.
+**Commit**: This work-unit commit
+**Files Changed**:
+- cmd/job_process_scope_test.go
+- cmd/update_job_batch_terminal_test.go
+- internal/services/incident/instance_paging_test.go
+- internal/services/incident/searchpaging/instance.go
+- internal/services/incident/v88/incidents.go
+- internal/services/incident/v88/incidents_test.go
+- internal/services/incident/v89/incidents.go
+- internal/services/incident/v89/incidents_test.go
+- internal/services/processinstance/searchpaging/paging.go
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+**Learnings**:
+- The initial fake HTTP tests reproduced skipped sparse and short pages, acceptance of invalid totals, and an offset request sent in place of an available cursor.
+- Isolated versioned fakes verified later matching incidents, cursor and raw offset progress, capped exhaustion, malformed metadata, and the original unavailable error after an earlier match. Both commands selected the same job. Real-terminal completion preserved the unavailable exit and one configured ERROR with zero prompts, job searches, or mutations.
+- The isolated repository-wide race suite passed for the initial paging fix. The complete affected service and facade race suites and focused command race checks passed with the final capped and contradictory-total cases. Real-engine behavior remains unverified.
+---

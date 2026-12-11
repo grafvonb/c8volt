@@ -697,16 +697,22 @@ func TestJobProcessScopeInstancePredicateParity(t *testing.T) {
 		})
 	})
 
-	t.Run("direct incident details", func(t *testing.T) {
-		selectors := []string{"--direct-incidents-only", "--incident-error-type", "job_no_retries", "--incident-error-message", "blocked"}
-		check(t, "8.9", selectors,
-			scopeReadExchange{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
-			scopeReadExchange{
-				path:     "/v2/process-instances/" + owner + "/incidents/search",
-				filter:   map[string]any{"state": "ACTIVE", "errorType": "JOB_NO_RETRIES"},
-				response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"discovery BLOCKED"}],"page":{"totalItems":1}}`,
-			})
-	})
+	for _, version := range []string{"8.8", "8.9"} {
+		t.Run(version+"/direct incident details", func(t *testing.T) {
+			selectors := []string{"--direct-incidents-only", "--incident-error-type", "job_no_retries", "--incident-error-message", "blocked"}
+			path := "/v2/process-instances/" + owner + "/incidents/search"
+			var filter map[string]any
+			if version == "8.9" {
+				filter = map[string]any{"state": "ACTIVE", "errorType": "JOB_NO_RETRIES", "tenantId": "tenant-a"}
+			}
+			check(t, version, selectors,
+				scopeReadExchange{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
+				scopeReadExchange{path: path, filter: filter, response: `{"items":[],"page":{"totalItems":1,"endCursor":"next-incident"}}`},
+				scopeReadExchange{path: path, filter: filter, after: "next-incident",
+					response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"discovery BLOCKED"}],"page":{"totalItems":1}}`},
+			)
+		})
+	}
 }
 
 // TestJobProcessScopeReadNativeEmpty requires an exhausted job search before reporting a native empty result.
