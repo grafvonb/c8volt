@@ -245,3 +245,27 @@ Started: 2026-12-11 06:41:57
 - Isolated versioned fakes verified later matching incidents, cursor and raw offset progress, capped exhaustion, malformed metadata, and the original unavailable error after an earlier match. Both commands selected the same job. Real-terminal completion preserved the unavailable exit and one configured ERROR with zero prompts, job searches, or mutations.
 - The isolated repository-wide race suite passed for the initial paging fix. The complete affected service and facade race suites and focused command race checks passed with the final capped and contradictory-total cases. Real-engine behavior remains unverified.
 ---
+
+---
+## Iteration 3 - 2026-12-12 05:17
+**Work Unit**: Phase 7 Convergence (T008), completed. Require explicit totals for scoped discovery.
+**Tasks Completed**:
+- [x] T008: Distinguish an explicit zero from missing or null page metadata during scoped discovery.
+**Tasks Remaining in Work Unit**: 0 in T008. T009 remains in Phase 7.
+**Commit**: This work-unit commit
+**Files Changed**:
+- cmd/update_job_batch_terminal_test.go
+- internal/services/incident/instance_paging_test.go
+- internal/services/incident/v810/incidents.go
+- internal/services/job/scoped_search_test.go
+- internal/services/job/v810/service.go
+- internal/services/job/v88/service.go
+- internal/services/job/v89/service.go
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+**Learnings**:
+- The initial regressions reproduced false empty scopes and false exhaustion after an earlier match when a late capped job page omitted its total.
+- Isolated versioned fakes verified explicit zero, valid sparse and capped traversal, omitted and null metadata, and earlier evidence on failure. Terminal commands kept the original failure exit, used one JSON envelope where supported, and stopped completion before prompting or submitting any mutations.
+- Focused versioned service and CLI checks, affected service and facade race checks, and the isolated repository-wide race suite passed. Real-engine behavior remains unverified.
+---

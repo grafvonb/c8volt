@@ -763,3 +763,85 @@ func TestJobProcessScopeTerminalIncidentLateFailure(t *testing.T) {
 		})
 	}
 }
+
+// TestJobProcessScopeTerminalMissingWireTotals distinguishes incomplete
+// discovery from empty results before inspection, count, or completion can succeed.
+func TestJobProcessScopeTerminalMissingWireTotals(t *testing.T) {
+	const owner = "2251799813711000"
+	const jobs = "/v2/jobs/search"
+	const incidents = "/v2/process-instances/" + owner + "/incidents/search"
+	for _, tt := range []struct {
+		name, version string
+		flags         []string
+		exchanges     []scopeReadExchange
+		candidates    int
+	}{
+		{name: "first job page without metadata", version: "8.8", flags: []string{"-b", "order"},
+			exchanges: []scopeReadExchange{{path: jobs, response: `{"items":[]}`}}},
+		{name: "late capped job page without a total", version: "8.9", flags: []string{"-b", "order"}, candidates: 1,
+			exchanges: []scopeReadExchange{
+				{path: jobs, response: `{"items":[` + scopedJobRow + `],"page":{"totalItems":1,"hasMoreTotalItems":true,"endCursor":"more"}}`},
+				{path: jobs, after: "more", response: `{"items":[],"page":{"hasMoreTotalItems":true}}`},
+			}},
+		{name: "later incident page with a null total", version: "8.10", flags: []string{"--direct-incidents-only", "--incident-error-message", "blocked"},
+			exchanges: []scopeReadExchange{
+				{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
+				{path: incidents, response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorMessage":"blocked"}],"page":{"totalItems":2,"endCursor":"more"}}`},
+				{path: incidents, after: "more", response: `{"items":[],"page":{"totalItems":null}}`},
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, mode := range []struct {
+				name, verb string
+				flags      []string
+			}{
+				{name: "JSON read", verb: "get", flags: []string{"--json"}},
+				{name: "count", verb: "get", flags: []string{"--total"}},
+				{name: "JSON completion", verb: "update", flags: []string{"--complete", "--json", "--automation", "--no-wait"}},
+				{name: "interactive completion", verb: "update", flags: []string{"--complete"}},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					cfg := newScopeReadFixture(t, tt.version, tt.exchanges...)
+					args := append([]string{"--config", cfg, "--tenant", "tenant-a", "--no-indicator", mode.verb, "job"}, tt.flags...)
+					stdout, stderr, err := runJobCommandTerminal(t, mode.verb, append(args, mode.flags...), "configured", true, false, nil)
+					var exitErr *exec.ExitError
+					require.ErrorAs(t, err, &exitErr)
+					require.Equal(t, exitcode.Error, exitErr.ExitCode(), stdout+stderr)
+					switch mode.name {
+					case "JSON read":
+						require.Empty(t, stderr)
+						envelope := decodeScopedJobEnvelope(t, stdout)
+						require.Equal(t, OutcomeFailed, envelope.Outcome)
+						require.Equal(t, "malformed_response", envelope.Class)
+						if tt.candidates > 0 {
+							require.Len(t, envelope.Payload.Items, 1)
+							require.Equal(t, "2251799813711967", envelope.Payload.Items[0].Key)
+						} else {
+							require.Empty(t, envelope.Payload.Items)
+						}
+					case "count":
+						require.Empty(t, stdout)
+						require.Equal(t, [][2]string{{"ERROR", "get jobs total: malformed response"}}, bulkCompletionDiagnosticRecords(t, stderr, "plain-time"))
+					case "JSON completion":
+						require.Empty(t, stderr)
+						envelope := decodeBulkCompletionEnvelope(t, stdout)
+						require.Equal(t, "failed", envelope["outcome"])
+						require.Equal(t, "malformed_response", envelope["class"])
+						payload := requireJSONObject(t, envelope["payload"])
+						require.Equal(t, "preparation_failed", payload["status"])
+						require.NotContains(t, payload, "outcomes")
+						require.Len(t, payload["candidates"], tt.candidates)
+						if tt.candidates > 0 {
+							require.Equal(t, "2251799813711967", requireJSONObject(t, payload["candidates"].([]any)[0])["key"])
+						}
+					default:
+						require.NotContains(t, stderr, "Do you want to proceed?")
+						messages, diagnostics := assertBulkCompletionHumanLogs(t, stdout, stderr)
+						require.Contains(t, messages, fmt.Sprintf("preparation incomplete: %d observed candidate job(s); no changes applied", tt.candidates))
+						require.Equal(t, [][2]string{{"ERROR", "job completion: preparation failed (malformed response); no changes applied"}}, bulkCompletionDiagnosticRecords(t, diagnostics, "plain-time"))
+					}
+				})
+			}
+		})
+	}
+}

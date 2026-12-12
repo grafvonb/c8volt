@@ -395,7 +395,8 @@ func newIncidentSearchErrorTypeFilter(errorType string) (*camundav810.IncidentEr
 	return newIncidentErrorTypeEqFilterPtr(camundav810.IncidentErrorTypeEnum(normalized))
 }
 
-// searchProcessInstanceIncidentsPages exhausts scoped reads, rejecting malformed or cyclic continuation before planning can succeed.
+// searchProcessInstanceIncidentsPages requires a wire total and exhausts scoped
+// reads, rejecting malformed or cyclic continuation before planning can succeed.
 func (s *Service) searchProcessInstanceIncidentsPages(ctx context.Context, key string, filter *camundav810.IncidentFilter, errorMessage string) ([]d.ProcessInstanceIncidentDetail, error) {
 	req := d.ProcessInstancePageRequest{Size: 1000}
 	var out []d.ProcessInstanceIncidentDetail
@@ -412,6 +413,9 @@ func (s *Service) searchProcessInstanceIncidentsPages(ctx context.Context, key s
 		payload, err := common.RequirePayload(resp.HTTPResponse, resp.Body, resp.JSON200)
 		if err != nil {
 			return out, err
+		}
+		if !common.SearchPageTotalKnown(resp.Body) {
+			return out, fmt.Errorf("%w: missing process-instance incident search total", d.ErrMalformedResponse)
 		}
 		raw := toolx.MapSlice(payload.Items, fromIncidentResult)
 		// Shared paging guards use only identities and continuation facts. This local

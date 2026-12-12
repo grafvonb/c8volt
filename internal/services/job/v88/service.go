@@ -201,6 +201,7 @@ func (s *Service) SearchJobsPages(ctx context.Context, query d.JobSearchQuery, v
 
 // SearchJobsPage normalizes raw continuation before defensively filtering tenant rows.
 // Unsupported or contradictory continuation fails explicitly instead of claiming exhaustion.
+// Scoped searches also require the wire total to distinguish zero from missing metadata.
 func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pageReq d.JobPageRequest, opts ...services.CallOption) (d.JobSearchPage, error) {
 	_ = services.ApplyCallOptions(opts)
 
@@ -237,6 +238,9 @@ func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pa
 	payload, err := common.RequirePayload(resp.HTTPResponse, resp.Body, resp.JSON200)
 	if err != nil {
 		return d.JobSearchPage{}, err
+	}
+	if query.CompiledScope != nil && !common.SearchPageTotalKnown(resp.Body) {
+		return d.JobSearchPage{}, fmt.Errorf("%w: incomplete job search: missing reported total", d.ErrMalformedResponse)
 	}
 	items := trimJobSearchPageResults(payload.Items, payload.Page, pageReq.From, pageSize)
 	nextFrom := int64(pageReq.From) + int64(len(items))

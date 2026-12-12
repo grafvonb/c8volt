@@ -313,6 +313,78 @@ func TestJobProcessScopeIncompleteRead(t *testing.T) {
 	}
 }
 
+// TestJobProcessScopeWireTotals exercises the generated decoders across all
+// adapters, including a capped terminal page that only works with a known total.
+func TestJobProcessScopeWireTotals(t *testing.T) {
+	const empty = `{"items":[],"page":{"totalItems":0}}`
+	const match = `{"items":[{"jobKey":"1","processDefinitionId":"order"}],"page":{"totalItems":0,"hasMoreTotalItems":true,"endCursor":"more"}}`
+	for _, version := range []toolx.CamundaVersion{toolx.V88, toolx.V89, toolx.V810} {
+		t.Run(string(version), func(t *testing.T) {
+			for _, tt := range []struct {
+				name, response string
+				late, invalid  bool
+			}{
+				{name: "explicit zero", response: empty},
+				{name: "explicit capped zero after a match", late: true, response: `{"items":[],"page":{"totalItems":0,"hasMoreTotalItems":true}}`},
+				{name: "missing page", response: `{"items":[]}`, invalid: true},
+				{name: "null page", response: `{"items":[],"page":null}`, invalid: true},
+				{name: "missing total", response: `{"items":[],"page":{}}`, invalid: true},
+				{name: "null total", response: `{"items":[],"page":{"totalItems":null}}`, invalid: true},
+				{name: "later missing page", late: true, response: `{"items":[]}`, invalid: true},
+				{name: "later null page", late: true, response: `{"items":[],"page":null}`, invalid: true},
+				{name: "later null total", late: true, response: `{"items":[],"page":{"totalItems":null}}`, invalid: true},
+				{name: "later capped page without total", late: true, response: `{"items":[],"page":{"hasMoreTotalItems":true}}`, invalid: true},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					var calls atomic.Int32
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method != http.MethodPost || r.URL.Path != "/jobs/search" {
+							t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+							http.Error(w, "unexpected endpoint", http.StatusBadRequest)
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						if calls.Add(1) == 1 && tt.late {
+							fmt.Fprint(w, match)
+							return
+						}
+						fmt.Fprint(w, tt.response)
+					}))
+					t.Cleanup(server.Close)
+					cfg := testConfig()
+					cfg.App.CamundaVersion = version
+					cfg.APIs.Camunda.BaseURL = server.URL
+					raw, err := job.New(cfg, server.Client(), nil)
+					require.NoError(t, err)
+					api := job.NewWithProcessScope(raw, nil, nil, nil, cfg)
+					query := d.JobSearchQuery{ProcessScope: &d.ProcessScopeRequest{
+						Search: &d.ProcessScopeSearch{Filter: d.ProcessInstanceFilter{BpmnProcessId: "order"}},
+					}}
+					result, err := api.SearchJobs(t.Context(), query)
+					if tt.invalid {
+						require.ErrorIs(t, err, d.ErrMalformedResponse)
+					} else {
+						require.NoError(t, err)
+					}
+					if tt.late {
+						require.Len(t, result.Items, 1)
+						require.Equal(t, "1", result.Items[0].Key)
+						require.EqualValues(t, 2, calls.Load())
+					} else {
+						require.Empty(t, result.Items)
+						require.EqualValues(t, 1, calls.Load())
+						if tt.invalid {
+							legacy, err := api.SearchJobs(t.Context(), d.JobSearchQuery{})
+							require.NoError(t, err)
+							require.Empty(t, legacy.Items)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 // scopedSearchPort permits only the raw paged search needed by the test.
 type scopedSearchPort struct {
 	job.API

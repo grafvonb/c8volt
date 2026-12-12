@@ -159,3 +159,66 @@ func TestSearchProcessInstanceIncidentPaging(t *testing.T) {
 		})
 	}
 }
+
+// TestSearchProcessInstanceIncidentWireTotals preserves real zero totals and
+// rejects missing or null metadata, including after a valid direct match.
+func TestSearchProcessInstanceIncidentWireTotals(t *testing.T) {
+	const match = `{"items":[{"incidentKey":"1","processInstanceKey":"12","tenantId":"tenant-a","state":"ACTIVE"}],"page":{"totalItems":1,"hasMoreTotalItems":true,"endCursor":"more"}}`
+	for _, tt := range []struct {
+		name, response string
+		valid          bool
+	}{
+		{name: "explicit zero", response: `{"items":[],"page":{"totalItems":0}}`, valid: true},
+		{name: "omitted page", response: `{"items":[]}`},
+		{name: "null page", response: `{"items":[],"page":null}`},
+		{name: "omitted total", response: `{"items":[],"page":{}}`},
+		{name: "null total", response: `{"items":[],"page":{"totalItems":null}}`},
+	} {
+		for _, late := range []bool{false, true} {
+			name := tt.name
+			if late {
+				if tt.valid {
+					continue
+				}
+				name = "later " + name
+			}
+			t.Run(name, func(t *testing.T) {
+				calls := &testx.AtomicCounter{}
+				server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					index := calls.Inc()
+					if r.Method != http.MethodPost || r.URL.Path != "/v2/process-instances/12/incidents/search" || index > 2 {
+						t.Errorf("unexpected incident request %d: %s %s", index, r.Method, r.URL.Path)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					if index == 1 && late {
+						io.WriteString(w, match)
+						return
+					}
+					io.WriteString(w, tt.response)
+				}))
+				t.Cleanup(server.Close)
+				cfg := testConfig()
+				cfg.App.CamundaVersion, cfg.App.Tenant = toolx.V810, "tenant-a"
+				cfg.APIs.Camunda.BaseURL = server.URL + "/v2"
+				svc, err := incident.New(cfg, server.Client(), slog.New(slog.DiscardHandler))
+				require.NoError(t, err)
+				items, err := svc.SearchProcessInstanceIncidents(t.Context(), "12")
+				if tt.valid {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, d.ErrMalformedResponse)
+				}
+				if late {
+					require.Len(t, items, 1, "preserve prior incident evidence for existing consumers")
+					require.Equal(t, "1", items[0].IncidentKey)
+					require.EqualValues(t, 2, calls.Load())
+				} else {
+					require.Empty(t, items)
+					require.EqualValues(t, 1, calls.Load())
+				}
+			})
+		}
+	}
+}
