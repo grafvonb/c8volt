@@ -741,7 +741,7 @@ func TestJobProcessScopeTerminalLateFailure(t *testing.T) {
 func TestJobProcessScopeTerminalIncidentLateFailure(t *testing.T) {
 	const owner = "2251799813711000"
 	const incidents = "/v2/process-instances/" + owner + "/incidents/search"
-	for _, version := range []string{"8.8", "8.9"} {
+	for _, version := range []string{"8.8", "8.9", "8.10"} {
 		t.Run(version, func(t *testing.T) {
 			cfg := newScopeReadFixture(t, version,
 				scopeReadExchange{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
@@ -764,12 +764,15 @@ func TestJobProcessScopeTerminalIncidentLateFailure(t *testing.T) {
 	}
 }
 
-// TestJobProcessScopeTerminalMissingWireTotals distinguishes incomplete
-// discovery from empty results before inspection, count, or completion can succeed.
-func TestJobProcessScopeTerminalMissingWireTotals(t *testing.T) {
+// TestJobProcessScopeTerminalMalformedDiscovery requires explicit, consistent
+// exhaustion before inspection, count, or completion can succeed.
+func TestJobProcessScopeTerminalMalformedDiscovery(t *testing.T) {
 	const owner = "2251799813711000"
 	const jobs = "/v2/jobs/search"
 	const incidents = "/v2/process-instances/" + owner + "/incidents/search"
+	instance := scopeReadExchange{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`}
+	const match = `{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorMessage":"blocked"}`
+	incidentFlags := []string{"--direct-incidents-only", "--incident-error-message", "blocked"}
 	for _, tt := range []struct {
 		name, version string
 		flags         []string
@@ -783,11 +786,23 @@ func TestJobProcessScopeTerminalMissingWireTotals(t *testing.T) {
 				{path: jobs, response: `{"items":[` + scopedJobRow + `],"page":{"totalItems":1,"hasMoreTotalItems":true,"endCursor":"more"}}`},
 				{path: jobs, after: "more", response: `{"items":[],"page":{"hasMoreTotalItems":true}}`},
 			}},
-		{name: "later incident page with a null total", version: "8.10", flags: []string{"--direct-incidents-only", "--incident-error-message", "blocked"},
+		{name: "later incident page with a null total", version: "8.10", flags: incidentFlags,
 			exchanges: []scopeReadExchange{
-				{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
-				{path: incidents, response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorMessage":"blocked"}],"page":{"totalItems":2,"endCursor":"more"}}`},
+				instance,
+				{path: incidents, response: `{"items":[` + match + `],"page":{"totalItems":2,"endCursor":"more"}}`},
 				{path: incidents, after: "more", response: `{"items":[],"page":{"totalItems":null}}`},
+			}},
+		{name: "capped terminal incident page at the lower bound", version: "8.10", flags: incidentFlags,
+			exchanges: []scopeReadExchange{
+				instance,
+				{path: incidents, response: `{"items":[` + match + `],"page":{"totalItems":1,"hasMoreTotalItems":true,"endCursor":"more"}}`},
+				{path: incidents, after: "more", response: `{"items":[],"page":{"totalItems":1,"hasMoreTotalItems":true}}`},
+			}},
+		{name: "later incident total contradicts the first total", version: "8.10", flags: incidentFlags,
+			exchanges: []scopeReadExchange{
+				instance,
+				{path: incidents, response: `{"items":[` + match + `],"page":{"totalItems":2,"endCursor":"more"}}`},
+				{path: incidents, after: "more", response: `{"items":[],"page":{"totalItems":1}}`},
 			}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

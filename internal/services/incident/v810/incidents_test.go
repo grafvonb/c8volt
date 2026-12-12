@@ -212,7 +212,10 @@ func TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly(t *testing.T
 			}
 			return &camundav810.SearchProcessInstanceIncidentsResponse{
 				HTTPResponse: testHTTPResponse(http.StatusOK),
-				JSON200:      &camundav810.IncidentSearchQueryResult{Items: items},
+				JSON200: &camundav810.IncidentSearchQueryResult{
+					Items: items,
+					Page:  camundav810.SearchQueryPageResponse{TotalItems: int64(len(items))},
+				},
 			}, nil
 		},
 	})

@@ -19,7 +19,7 @@ import (
 )
 
 // TestSearchProcessInstanceIncidentPaging exercises actual generated requests and
-// wire metadata for both older adapters, including a failure after a matching row.
+// wire metadata for every adapter, including a failure after a matching row.
 func TestSearchProcessInstanceIncidentPaging(t *testing.T) {
 	const (
 		match = `{"incidentKey":"1","processInstanceKey":"12","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"blocked"}`
@@ -31,20 +31,21 @@ func TestSearchProcessInstanceIncidentPaging(t *testing.T) {
 		result string
 		status int
 	}
-	for _, version := range []toolx.CamundaVersion{toolx.V88, toolx.V89} {
+	for _, version := range []toolx.CamundaVersion{toolx.V88, toolx.V89, toolx.V810} {
 		t.Run(string(version), func(t *testing.T) {
 			for _, tt := range []struct {
-				name  string
-				pages []page
-				err   error
-				empty bool
+				name        string
+				pages       []page
+				err         error
+				empty       bool
+				wantPartial bool
 			}{
 				{name: "explicit empty result", empty: true, pages: []page{
 					{result: `{"items":[],"page":{"totalItems":0}}`},
 				}},
 				{name: "sparse cursor then short filtered page", pages: []page{
 					{result: `{"items":[],"page":{"totalItems":2,"endCursor":"first"}}`},
-					{after: "first", result: `{"items":[` + other + `],"page":{"totalItems":1,"hasMoreTotalItems":true,"endCursor":"second"}}`},
+					{after: "first", result: `{"items":[` + other + `],"page":{"totalItems":2,"endCursor":"second"}}`},
 					{after: "second", result: `{"items":[` + match + `],"page":{"totalItems":2}}`},
 				}},
 				{name: "short capped offset page", pages: []page{
@@ -65,9 +66,13 @@ func TestSearchProcessInstanceIncidentPaging(t *testing.T) {
 				{name: "contradictory total", pages: []page{
 					{result: `{"items":[` + match + `],"page":{"totalItems":0}}`},
 				}, err: d.ErrMalformedResponse},
-				{name: "later exact total drops to the observations so far", pages: []page{
+				{name: "later exact total drops to the observations so far", wantPartial: true, pages: []page{
 					{result: `{"items":[` + match + `],"page":{"totalItems":2,"endCursor":"first"}}`},
 					{after: "first", result: `{"items":[],"page":{"totalItems":1}}`},
+				}, err: d.ErrMalformedResponse},
+				{name: "duplicate cursor rows cannot satisfy exact total", wantPartial: true, pages: []page{
+					{result: `{"items":[` + match + `],"page":{"totalItems":2,"endCursor":"first"}}`},
+					{after: "first", result: `{"items":[` + match + `],"page":{"totalItems":2}}`},
 				}, err: d.ErrMalformedResponse},
 				{name: "negative total", pages: []page{
 					{result: `{"items":[],"page":{"totalItems":-1}}`},
@@ -80,15 +85,15 @@ func TestSearchProcessInstanceIncidentPaging(t *testing.T) {
 					{result: `{"items":[],"page":{"totalItems":1,"endCursor":"first"}}`},
 					{after: "first", result: `{"items":[],"page":{"totalItems":1,"endCursor":"first"}}`},
 				}, err: d.ErrMalformedResponse},
-				{name: "repeated offset page", pages: []page{
+				{name: "repeated offset page", wantPartial: true, pages: []page{
 					{result: `{"items":[` + match + `],"page":{"totalItems":2}}`},
 					{from: 1, result: `{"items":[` + match + `],"page":{"totalItems":2}}`},
 				}, err: d.ErrMalformedResponse},
-				{name: "capped empty page after matching evidence", pages: []page{
+				{name: "capped empty page after matching evidence", wantPartial: true, pages: []page{
 					{result: `{"items":[` + match + `],"page":{"totalItems":1,"hasMoreTotalItems":true}}`},
 					{from: 1, result: `{"items":[],"page":{"totalItems":1,"hasMoreTotalItems":true}}`},
 				}, err: d.ErrMalformedResponse},
-				{name: "late unavailable after matching evidence", pages: []page{
+				{name: "late unavailable after matching evidence", wantPartial: true, pages: []page{
 					{result: `{"items":[` + match + `],"page":{"totalItems":2,"endCursor":"first"}}`},
 					{after: "first", result: `{"title":"Service Unavailable"}`, status: http.StatusServiceUnavailable},
 				}, err: d.ErrUnavailable},
@@ -124,8 +129,8 @@ func TestSearchProcessInstanceIncidentPaging(t *testing.T) {
 						if version == toolx.V88 && body.Filter != nil {
 							t.Errorf("8.8 query sent an incident filter: %v", body.Filter)
 						}
-						if version == toolx.V89 && (body.Filter["tenantId"] != "tenant-a" || body.Filter["state"] != "ACTIVE" || body.Filter["errorType"] != "JOB_NO_RETRIES") {
-							t.Errorf("8.9 query lost a server filter: %v", body.Filter)
+						if version != toolx.V88 && (body.Filter["tenantId"] != "tenant-a" || body.Filter["state"] != "ACTIVE" || body.Filter["errorType"] != "JOB_NO_RETRIES") {
+							t.Errorf("%s query lost a server filter: %v", version, body.Filter)
 						}
 						w.Header().Set("Content-Type", "application/json")
 						if want.status != 0 {
@@ -143,7 +148,12 @@ func TestSearchProcessInstanceIncidentPaging(t *testing.T) {
 					items, err := svc.SearchProcessInstanceIncidents(t.Context(), "12", services.WithIncidentErrorType("job_no_retries"), services.WithIncidentErrorMessage("blocked"))
 					if tt.err != nil {
 						require.ErrorIs(t, err, tt.err)
-						require.Empty(t, items, "incomplete lookup cannot establish membership")
+						if version == toolx.V810 && tt.wantPartial {
+							require.Len(t, items, 1, "preserve prior incident evidence for existing consumers")
+							require.Equal(t, "1", items[0].IncidentKey)
+						} else {
+							require.Empty(t, items)
+						}
 					} else {
 						require.NoError(t, err)
 						if tt.empty {

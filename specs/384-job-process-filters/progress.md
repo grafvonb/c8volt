@@ -293,3 +293,34 @@ Started: 2026-12-11 06:41:57
 - Reviewed service-to-facade classification, the single result write, bounded logger routing, and the final exit. Isolated subprocesses retained the original exits and partial candidate or outcome evidence, used a write failure exit for a successful preview, and emitted one ERROR to the configured destination in each logger format. Test overlays rejected direct stderr output and raw error text.
 - Focused writer regressions and broader race-enabled job scope, bulk completion, mutation error, exit, and help checks passed. Regenerated the CLI docs and reviewed prior convergence results for T006 through T008. Real-engine behavior remains unverified.
 ---
+
+---
+## Iteration 1 - 2026-12-12 14:32
+**Work Unit**: Phase 8 Convergence (T010), completed. Prove exhaustion of Camunda 8.10 per-instance incident discovery before using it as scoped job membership.
+**Tasks Completed**:
+- [x] T010: Require consistent incident totals and complete distinct incident observations for scoped job selection.
+**Tasks Remaining in Work Unit**: 0
+**Commit**: This work-unit commit
+**Files Changed**:
+- cmd/job_process_scope_test.go
+- cmd/ops_repair_processinstance_business_id_test.go
+- cmd/resolve_processinstance_business_id_test.go
+- cmd/update_job.go
+- cmd/update_job_batch_terminal_test.go
+- docs/cli/c8volt_update_job.md
+- docs/index.md
+- internal/services/incident/instance_paging_test.go
+- internal/services/incident/searchpaging/instance.go
+- internal/services/incident/v810/incidents.go
+- internal/services/incident/v810/incidents_test.go
+- internal/services/incident/v810/selected_paging_test.go
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+**Learnings**:
+- Before the fix, an empty 8.10 cursor page moved the raw offset and made the second page look terminal, skipping the sole matching incident. Capped exhaustion at the lower bound and contradictory exact totals could also trigger job discovery.
+- The shared incident pager now keeps raw offset and distinct counts separate across all adapters. Isolated HTTP fixtures verified stable exact totals, sparse and filtered pages, capped exhaustion, duplicates, malformed metadata and retention of prior 8.10 evidence. Inspection and completion preview selected the same job from the third incident page.
+- The existing service, facade, rendering and exit paths preserved malformed-response and unavailable classifications. Terminal fixtures required separate streams, one machine envelope where supported, bounded human errors, and zero prompts, job searches or mutations after incident discovery failed.
+- The first full run caught repair and resolution fixtures that counted replayed incidents twice, and an existing update-job help sentence that violated the action-focused help contract. The fixtures now report distinct totals. The generated job help and README retain their respective action guidance and stdout failure documentation.
+- Focused incident and command checks, the isolated repository-wide race rerun, formatting and whitespace checks passed. Real-engine behavior remains unverified.
+---

@@ -50,8 +50,7 @@ each selected job. Empty scopes require no confirmation. Incomplete discovery
 prevents completion. Completing a task listener skips its handler.
 
 Preview with --dry-run. Retry updates are verified. Timeout updates and worker
-outcomes return after acceptance. JSON retains partial failures. Operation
-errors keep their exit codes if stdout fails.`,
+outcomes return after acceptance. JSON retains partial failures.`,
 	Example: `  c8volt update job --key <job-key> --set-retries 3 --dry-run
   c8volt update job --key <job-key> --set-retries 3
   c8volt update job --key <job-key> --complete --set-vars '{"approved":true}'

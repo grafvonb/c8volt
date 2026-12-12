@@ -697,19 +697,21 @@ func TestJobProcessScopeInstancePredicateParity(t *testing.T) {
 		})
 	})
 
-	for _, version := range []string{"8.8", "8.9"} {
+	for _, version := range []string{"8.8", "8.9", "8.10"} {
 		t.Run(version+"/direct incident details", func(t *testing.T) {
 			selectors := []string{"--direct-incidents-only", "--incident-error-type", "job_no_retries", "--incident-error-message", "blocked"}
 			path := "/v2/process-instances/" + owner + "/incidents/search"
 			var filter map[string]any
-			if version == "8.9" {
+			if version != "8.8" {
 				filter = map[string]any{"state": "ACTIVE", "errorType": "JOB_NO_RETRIES", "tenantId": "tenant-a"}
 			}
 			check(t, version, selectors,
 				scopeReadExchange{path: "/v2/process-instances/search", response: `{"items":[{"processInstanceKey":"` + owner + `","tenantId":"tenant-a","hasIncident":true}],"page":{"totalItems":1}}`},
-				scopeReadExchange{path: path, filter: filter, response: `{"items":[],"page":{"totalItems":1,"endCursor":"next-incident"}}`},
+				scopeReadExchange{path: path, filter: filter, response: `{"items":[],"page":{"totalItems":2,"endCursor":"next-incident"}}`},
 				scopeReadExchange{path: path, filter: filter, after: "next-incident",
-					response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"discovery BLOCKED"}],"page":{"totalItems":1}}`},
+					response: `{"items":[{"incidentKey":"2251799813711720","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"unrelated failure"}],"page":{"totalItems":2,"endCursor":"last-incident"}}`},
+				scopeReadExchange{path: path, filter: filter, after: "last-incident",
+					response: `{"items":[{"incidentKey":"2251799813711721","processInstanceKey":"` + owner + `","tenantId":"tenant-a","state":"ACTIVE","errorType":"JOB_NO_RETRIES","errorMessage":"discovery BLOCKED"}],"page":{"totalItems":2}}`},
 			)
 		})
 	}
