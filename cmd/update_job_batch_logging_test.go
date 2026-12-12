@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/job"
+	"github.com/grafvonb/c8volt/internal/exitcode"
 	"github.com/grafvonb/c8volt/testx"
 	"github.com/stretchr/testify/require"
 )
@@ -281,6 +283,134 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestBulkCompletionResultWriteFailure verifies a partial stdout write cannot
+// replace a failed operation's exit or trigger another envelope or raw diagnostic.
+func TestBulkCompletionResultWriteFailure(t *testing.T) {
+	const version = "8.8"
+	first, second, third := completionAcceptanceKey(0), completionAcceptanceKey(1), completionAcceptanceKey(2)
+	row := func(key string) string { return bulkCompletionRow(key, "CREATED") }
+	for _, tc := range []struct {
+		name, status, class, collection string
+		pages                           []completionAcceptancePage
+		behavior                        map[string]string
+		code, selected, accepted        int
+	}{
+		{name: "preparation", status: "preparation_failed", class: "invalid_input", collection: "candidates",
+			pages: []completionAcceptancePage{{rows: []string{row(first)}, total: 2}, {status: http.StatusBadRequest}},
+			code:  exitcode.InvalidArgs, selected: 1},
+		{name: "execution", status: "finished", class: "conflict", collection: "outcomes",
+			pages:    []completionAcceptancePage{{rows: []string{row(first), row(second), row(third)}, total: 3}},
+			behavior: map[string]string{second: "409", third: "409"}, code: exitcode.Conflict, selected: 3, accepted: 1},
+		{name: "preview", status: "preview", collection: "candidates",
+			pages: []completionAcceptancePage{{rows: []string{row(first)}, total: 1}}, code: exitcode.Error, selected: 1},
+	} {
+		for _, format := range []string{"plain-time", "json"} {
+			t.Run(tc.name+"/"+format, func(t *testing.T) {
+				fixture, server := newCompletionAcceptanceServer(t, version, tc.pages, tc.behavior)
+				args := []string{"--config", writeTestConfigForVersion(t, server.URL, version), "--log-format", format,
+					"--tenant", "tenant-a", "--json", "update", "job", "--complete", "--type", "cleanup", "--workers", "1", "--set-vars", `{}`,
+					"--no-wait", "--backoff-max-retries", "1", "--backoff-timeout", "2s"}
+				if tc.name == "preview" {
+					args = append(args, "--dry-run")
+				} else {
+					args = append(args, "--auto-confirm")
+				}
+				encoded, err := json.Marshal(args)
+				require.NoError(t, err)
+				dir := t.TempDir()
+				attemptPath := filepath.Join(dir, "attempts.json")
+				env := map[string]string{"C8VOLT_BATCH_ARGS": string(encoded), "C8VOLT_BATCH_WRITE_ATTEMPTS": attemptPath}
+				// Use both a configured logger writer and the inherited stderr destination.
+				if format == "json" {
+					env["C8VOLT_BATCH_LOG_PATH"] = filepath.Join(dir, "diagnostics.log")
+				}
+				stdout, stderr, err := testx.RunCmdSubprocessSeparate(t, "TestBulkCompletionResultWriteFailureProcess", env)
+				diagnostics := stderr
+				if logPath := env["C8VOLT_BATCH_LOG_PATH"]; logPath != "" {
+					require.Empty(t, stderr)
+					logs, readErr := os.ReadFile(logPath)
+					require.NoError(t, readErr)
+					diagnostics = string(logs)
+				}
+				var exitErr *exec.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				attempt, readErr := os.ReadFile(attemptPath)
+				require.NoError(t, readErr)
+				envelope := decodeBulkCompletionEnvelope(t, string(attempt))
+				require.Equal(t, string(attempt[:17]), stdout)
+				payload := requireJSONObject(t, envelope["payload"])
+				require.Equal(t, tc.status, payload["status"])
+				if tc.class == "" {
+					require.Equal(t, "succeeded", envelope["outcome"])
+					require.NotContains(t, envelope, "class")
+				} else {
+					require.Equal(t, tc.class, envelope["class"])
+				}
+				rows := requireJSONItems(t, payload[tc.collection], tc.selected)
+				counts := requireJSONObject(t, payload["counts"])
+				require.Equal(t, float64(tc.selected), counts["selected"])
+				require.Equal(t, float64(tc.accepted), counts["accepted"])
+				fixture.mu.Lock()
+				defer fixture.mu.Unlock()
+				require.Equal(t, len(tc.pages), fixture.discovery)
+				if tc.name == "execution" {
+					requireCompletionAcceptancePartition(t, payload, []string{first, second, third})
+					require.Equal(t, float64(2), counts["unsatisfied"])
+					require.Equal(t, map[string]int{first: 1, second: 1, third: 1}, fixture.writes)
+				} else {
+					require.Equal(t, first, requireJSONObject(t, rows[0])["key"])
+					require.Empty(t, fixture.writes)
+					require.Empty(t, fixture.reads)
+				}
+				if exitErr.ExitCode() != tc.code {
+					t.Errorf("exit code = %d, want %d", exitErr.ExitCode(), tc.code)
+				}
+				require.Equal(t, [][2]string{{"ERROR", "job completion: could not write result"}}, bulkCompletionDiagnosticRecords(t, diagnostics, format))
+			})
+		}
+	}
+}
+
+// TestBulkCompletionResultWriteFailureProcess runs the complete command with a
+// failing selected-format writer and the ordinary command logger bootstrap.
+func TestBulkCompletionResultWriteFailureProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" || os.Getenv(testx.CmdSubprocessNameEnv) != t.Name() {
+		return
+	}
+	var args []string
+	require.NoError(t, json.Unmarshal([]byte(os.Getenv("C8VOLT_BATCH_ARGS")), &args))
+	attempts, err := os.Create(os.Getenv("C8VOLT_BATCH_WRITE_ATTEMPTS"))
+	require.NoError(t, err)
+	root := Root()
+	root.SetOut(jobCompletionPartialWriter{attempts: attempts})
+	if logPath := os.Getenv("C8VOLT_BATCH_LOG_PATH"); logPath != "" {
+		logs, err := os.Create(logPath)
+		require.NoError(t, err)
+		root.SetErr(logs)
+	}
+	cmd, err := executeCommandWithMigrationContext(root, args)
+	if err != nil {
+		handleBootstrapError(cmd, err)
+	}
+	os.Exit(0)
+}
+
+// jobCompletionPartialWriter records every attempted envelope so even an
+// unsuccessful retry is visible to the parent process.
+type jobCompletionPartialWriter struct{ attempts io.Writer }
+
+// Write emits only the prefix the simulated destination accepted before failing.
+func (w jobCompletionPartialWriter) Write(data []byte) (int, error) {
+	if _, err := w.attempts.Write(data); err != nil {
+		return 0, err
+	}
+	n, err := os.Stdout.Write(data[:min(17, len(data))])
+	if err != nil {
+		return n, err
+	}
+	return n, errors.New("POST https://writer-private.invalid/secret writer-body-only-secret")
 }
 
 // bulkCompletionDiagnosticRecords rejects plain writes masquerading as configured

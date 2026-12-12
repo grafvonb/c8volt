@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-29-gc74b9cf6-dirty`, commit `c74b9cf6`, built `2026-12-11T10:29:38Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-32-gb5fadd59-dirty`, commit `b5fadd59`, built `2026-12-12T09:59:58Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -93,6 +93,8 @@ Job and process filters combine with AND. Use `--state` for job state and `--pi-
 When using process search filters or multiple owning instances, both commands match job type, worker and element ID literally, including surrounding whitespace.
 
 Manual task-listener completion skips its handler. Job inspection and a later update select jobs independently, so the matching set can change. An update finishes discovery and freezes process membership and selected job keys before confirmation. It rechecks each selected job before completion.
+
+If writing the job completion result to stdout fails, the command logs one error. A discovery or completion failure still determines the exit code.
 
 [Inspect native user tasks](./cli/c8volt_get_user-task) and [assign or complete them](./cli/c8volt_update_user-task):
 

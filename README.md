@@ -88,6 +88,8 @@ When using process search filters or multiple owning instances, both commands ma
 
 Manual task-listener completion skips its handler. Job inspection and a later update select jobs independently, so the matching set can change. An update finishes discovery and freezes process membership and selected job keys before confirmation. It rechecks each selected job before completion.
 
+If writing the job completion result to stdout fails, the command logs one error. A discovery or completion failure still determines the exit code.
+
 [Inspect native user tasks](docs/cli/c8volt_get_user-task.md) and [assign or complete them](docs/cli/c8volt_update_user-task.md):
 
 ```bash

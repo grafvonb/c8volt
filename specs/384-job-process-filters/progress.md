@@ -269,3 +269,27 @@ Started: 2026-12-11 06:41:57
 - Isolated versioned fakes verified explicit zero, valid sparse and capped traversal, omitted and null metadata, and earlier evidence on failure. Terminal commands kept the original failure exit, used one JSON envelope where supported, and stopped completion before prompting or submitting any mutations.
 - Focused versioned service and CLI checks, affected service and facade race checks, and the isolated repository-wide race suite passed. Real-engine behavior remains unverified.
 ---
+
+---
+## Iteration 4 - 2026-12-12 11:01
+**Work Unit**: Phase 7 Convergence (T009), completed. Preserve the original operation error when stdout also fails during job completion.
+**Tasks Completed**:
+- [x] T009: Preserve preparation and execution exits when the completion report cannot be written.
+**Tasks Remaining in Work Unit**: 0
+**Commit**: This work-unit commit
+**Files Changed**:
+- README.md
+- cmd/mutation_result_errors.go
+- cmd/update_job.go
+- cmd/update_job_batch.go
+- cmd/update_job_batch_logging_test.go
+- docs/cli/c8volt_update_job.md
+- docs/index.md
+- specs/384-job-process-filters/progress.md
+- specs/384-job-process-filters/ralph-memory.md
+- specs/384-job-process-filters/tasks.md
+**Learnings**:
+- Before the fix, partial stdout writes replaced the invalid-input preparation exit (2) and conflict execution exit (6) with a generic exit (1). The configured logger recorded no write failure.
+- Reviewed service-to-facade classification, the single result write, bounded logger routing, and the final exit. Isolated subprocesses retained the original exits and partial candidate or outcome evidence, used a write failure exit for a successful preview, and emitted one ERROR to the configured destination in each logger format. Test overlays rejected direct stderr output and raw error text.
+- Focused writer regressions and broader race-enabled job scope, bulk completion, mutation error, exit, and help checks passed. Regenerated the CLI docs and reviewed prior convergence results for T006 through T008. Real-engine behavior remains unverified.
+---

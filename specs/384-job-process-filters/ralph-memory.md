@@ -15,6 +15,7 @@ Started: 2026-12-11T05:41:56Z
 - The terminal runner can capture PTY writes separately from process stdout and stderr. The job fixture uses this path to verify HTTP activity and durable diagnostics on a real configured terminal writer.
 - Scoped job flags preserve literal type, worker and BPMN element ID values. Both commands validate the element-instance key and use canonical positive decimal form before entering the shared matcher. Nil scope and singular `--pi-key` retain the legacy parsing paths.
 - For process-selector conflicts, an explicit `--key` is detected by flag presence. Use the production `Execute()` entry point to test update argument failures through migration reporting and the configured logger.
+- For mutation result writes, `mutationResultWriteError` logs one bounded ERROR through the command logger. Pass the original operation error to `exitAfterRenderedResult` when available. Use the write error after a successful operation. Do not retry a partially written envelope.
 
 ## Decisions
 
@@ -48,4 +49,4 @@ Started: 2026-12-11T05:41:56Z
 
 ## Current Handoff
 
-- T009 is next in Phase 7 (Convergence). Recheck dependencies in `tasks.md`, then preserve the operation error and exit when writing a job completion result also fails. T008 is complete.
+- Feature complete; no handoff required.

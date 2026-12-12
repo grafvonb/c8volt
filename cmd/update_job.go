@@ -35,9 +35,9 @@ var updateJobCmd = &cobra.Command{
 	Long: `Update job retries or timeout, or submit worker outcomes.
 
 Use --set-retries to change retries. --set-timeout requires an activated job.
-Inherited --timeout controls HTTP requests only. Use --complete to complete a
-job, --fail with --set-retries to fail it, or --throw-bpmn-error with
---set-error-code to report a BPMN error. Add --set-error-message for context.
+Inherited --timeout controls HTTP requests only. Use --complete, --fail with
+--set-retries, or --throw-bpmn-error with --set-error-code. Add
+--set-error-message for context.
 
 Completion accepts job keys or filters. Job and process filters combine with
 AND. --state selects jobs and --pi-state selects instances. Scoped job type,
@@ -50,7 +50,8 @@ each selected job. Empty scopes require no confirmation. Incomplete discovery
 prevents completion. Completing a task listener skips its handler.
 
 Preview with --dry-run. Retry updates are verified. Timeout updates and worker
-outcomes return after acceptance. JSON retains partial failures.`,
+outcomes return after acceptance. JSON retains partial failures. Operation
+errors keep their exit codes if stdout fails.`,
 	Example: `  c8volt update job --key <job-key> --set-retries 3 --dry-run
   c8volt update job --key <job-key> --set-retries 3
   c8volt update job --key <job-key> --complete --set-vars '{"approved":true}'
