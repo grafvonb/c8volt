@@ -40,6 +40,7 @@ Use a separate `C8VOLT_IT_WORKDIR` per invocation. The default timeouts are 60 m
 
 ## Coverage and gates
 
+- **Process-scoped jobs:** `integration-cli-real-state-jobs` also runs seven scenarios on owned BPMN definitions. They cover native definition selectors, version and tag resolution, multi-owner paging and caps, process/job predicate intersection, empty scopes, capped completion with independent state checks, and direct-incident message matching. The suite cleans up by exact definition key.
 - **Suspension/resumption:** the held-instance and lifecycle scenarios require an observed `8.10` server before fixture mutation. Later 8.10 patches remain eligible; older minors skip these scenarios. CLI suspension/resumption drives the main lifecycle proof. Independent reads confirm state and timestamp omission; cleanup resumes owned suspended instances before deletion.
 - **Definition draining:** observe `DRAINING`, then cancel owned work and verify definition disappearance independently. A null batch operation can be valid. Definition disappearance does not prove that deferred history deletion has finished.
 - **Logical tenants:** supply existing tenant-A, tenant-B, dual-authorized, and restricted-A profiles in the role file. Positive visibility precedes absence assertions. Explicit keys test authorization independently of discovery filters.
