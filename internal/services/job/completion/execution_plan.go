@@ -16,6 +16,7 @@ import (
 // snapshotExecutionBatch detaches mutable plan data before workers or normalization can access it.
 func snapshotExecutionBatch(b d.PreparedCompletionBatch) (d.PreparedCompletionBatch, error) {
 	b.SetBusinessID = toolx.CopyPtr(b.SetBusinessID)
+	b.Selection.ProcessScope = b.Selection.ProcessScope.Clone()
 	b.Selection.Keys = slices.Clone(b.Selection.Keys)
 	b.Selection.Filter.Retries = toolx.CopyPtr(b.Selection.Filter.Retries)
 	b.Candidates = toolx.MapSlice(b.Candidates, func(c d.CompletionCandidate) d.CompletionCandidate {
@@ -33,7 +34,7 @@ func snapshotExecutionBatch(b d.PreparedCompletionBatch) (d.PreparedCompletionBa
 
 // validateExecutionBatch rejects inconsistent or non-normalized plans before any remote call.
 // These invariants detect accidental edits; plans are not durable authorization tokens.
-func validateExecutionBatch(b d.PreparedCompletionBatch, tenant string) error {
+func validateExecutionBatch(b d.PreparedCompletionBatch, tenant string, scope *d.CompiledJobScope, matcher common.JobProcessScopeMatcher) error {
 	if err := d.ValidateBusinessIDAssignment(b.SetBusinessID); err != nil {
 		return err
 	}
@@ -70,6 +71,16 @@ func validateExecutionBatch(b d.PreparedCompletionBatch, tenant string) error {
 		if !Matches(job, b.Selection, b.DiscoveryTenant) {
 			return invalid("candidate outside prepared scope")
 		}
+		if scope != nil {
+			facts, ok := b.ScopeEvidence.Facts(c.Key)
+			if !ok || facts.Owner != c.ProcessInstanceKey || !matchesFrozenOwner(job, c) {
+				return invalid("candidate owner differs from preparation")
+			}
+			job.ProcessDefinitionId, job.ProcessDefinitionKey = facts.DefinitionID, facts.DefinitionKey
+			if matches, err := matcher.Matches(job); err != nil || !matches {
+				return invalid("candidate outside frozen process scope")
+			}
+		}
 		if err := common.ValidateJobCompletionPayload(job, b.Variables); err != nil {
 			return err
 		}
@@ -85,7 +96,12 @@ func validateExecutionBatch(b d.PreparedCompletionBatch, tenant string) error {
 			return invalid("inconsistent explicit selection")
 		}
 	} else {
-		if b.PageCount == 0 {
+		empty := emptyCompletionScope(scope)
+		if empty {
+			if b.PageCount != 0 || b.ObservedCount != 0 || len(keys) != 0 || b.Limited || b.CompletionReason != d.CompletionReasonExhausted {
+				return invalid("inconsistent empty process scope")
+			}
+		} else if b.PageCount == 0 {
 			return invalid("missing discovery evidence")
 		}
 		limit := int(b.Selection.Limit)

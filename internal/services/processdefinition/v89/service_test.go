@@ -467,7 +467,7 @@ func TestService_SearchProcessDefinitionsPage_LatestUsesNativeFilterSortAndCurso
 	require.NoError(t, err)
 	firstPage, err := svc.SearchProcessDefinitionsPage(ctx, domain.ProcessDefinitionFilter{IsLatestVersion: true}, domain.ProcessDefinitionPageRequest{Size: 2})
 	require.NoError(t, err)
-	secondPage, err := svc.SearchProcessDefinitionsPage(ctx, domain.ProcessDefinitionFilter{IsLatestVersion: true}, domain.ProcessDefinitionPageRequest{After: firstPage.EndCursor, Size: 2})
+	secondPage, err := svc.SearchProcessDefinitionsPage(ctx, domain.ProcessDefinitionFilter{IsLatestVersion: true}, domain.ProcessDefinitionPageRequest{From: int32(len(firstPage.Items)), After: firstPage.EndCursor, Size: 2})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"201", "101"}, processDefinitionKeys(firstPage.Items))

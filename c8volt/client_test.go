@@ -5,9 +5,12 @@ package c8volt
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/grafvonb/c8volt/c8volt/element"
@@ -170,4 +173,38 @@ func TestNew_V810WiresCompleteNativeRuntime(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ferrors.ErrUnsupported)
 	require.Equal(t, "ops purge orphan-process-instances", gotPurge.Request.CommandName)
+}
+
+// TestJobProcessScopeTopLevelWiring exercises native scope through the normal public factory and supplied transport.
+func TestJobProcessScopeTopLevelWiring(t *testing.T) {
+	cfg := config.New()
+	cfg.App.CamundaVersion = toolx.V810
+	cfg.App.Tenant = "tenant"
+	cfg.APIs.Camunda.BaseURL = "http://fixture.invalid/v2"
+	calls := 0
+	cli, err := New(WithConfig(cfg), WithHTTPClient(&http.Client{Transport: clientTestRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "/v2/jobs/search", r.URL.Path)
+		var body struct{ Filter map[string]any }
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		require.Equal(t, map[string]any{"processDefinitionId": "order", "tenantId": "tenant"}, body.Filter)
+		return &http.Response{
+			Request:    r,
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"items":[{"jobKey":"1","processDefinitionId":"order","tenantId":"tenant"},{"jobKey":"2","processDefinitionId":"other","tenantId":"tenant"}],"page":{"totalItems":2}}`,
+			)),
+		}, nil
+	})}))
+	require.NoError(t, err)
+
+	got, err := cli.SearchJobs(t.Context(), job.SearchRequest{ProcessScope: &job.ProcessScopeRequest{
+		Search: &job.ProcessScopeSearch{Filter: process.ProcessInstanceFilter{BpmnProcessId: "order"}},
+	}})
+	require.NoError(t, err)
+	require.Len(t, got.Items, 1)
+	require.Equal(t, "1", got.Items[0].Key)
+	require.Equal(t, 1, calls)
 }

@@ -144,6 +144,7 @@ func TestSearchIncidentsPageKeepsAdapterBoundaryElementFields(t *testing.T) {
 	require.Equal(t, "2251799813685252", got.Items[0].ElementInstanceKey)
 }
 
+// TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly waits only for incidents selected at the start.
 func TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly(t *testing.T) {
 	t.Parallel()
 
@@ -165,7 +166,7 @@ func TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly(t *testing.T
 			}
 			return &camundav89.SearchProcessInstanceIncidentsResponse{
 				HTTPResponse: testHTTPResponse(http.StatusOK),
-				JSON200:      &camundav89.IncidentSearchQueryResult{Items: items},
+				JSON200:      &camundav89.IncidentSearchQueryResult{Items: items, Page: camundav89.SearchQueryPageResponse{TotalItems: int64(len(items))}},
 			}, nil
 		},
 	})

@@ -344,12 +344,23 @@ func (s *Service) SearchForProcessInstancesPage(ctx context.Context, filter d.Pr
 	if err != nil {
 		return d.ProcessInstancePage{}, err
 	}
+	cursor := processInstanceEndCursor(payload.Page)
+	overflow := pickProcessInstanceOverflowState(payload.Page, pageReq, len(payload.Items))
+	reportedTotal := pickProcessInstanceReportedTotal(payload.Page, len(payload.Items))
+	if cCfg.RequireExplicitProcessInstanceContinuation {
+		if !common.SearchPageTotalKnown(resp.Body) || payload.Page.TotalItems < 0 {
+			overflow, reportedTotal = d.ProcessInstanceOverflowStateIndeterminate, nil
+		} else {
+			overflow = common.ProcessInstanceScopePageOverflow(pageReq, len(payload.Items), payload.Page.TotalItems, toolx.Deref(payload.Page.HasMoreTotalItems, false), cursor)
+		}
+	}
+
 	return d.ProcessInstancePage{
 		Items:         toolx.MapSlice(payload.Items, fromProcessInstanceResult),
 		Request:       pageReq,
-		OverflowState: pickProcessInstanceOverflowState(payload.Page, pageReq, len(payload.Items)),
-		ReportedTotal: pickProcessInstanceReportedTotal(payload.Page, len(payload.Items)),
-		EndCursor:     processInstanceEndCursor(payload.Page),
+		OverflowState: overflow,
+		ReportedTotal: reportedTotal,
+		EndCursor:     cursor,
 	}, nil
 }
 

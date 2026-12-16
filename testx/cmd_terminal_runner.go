@@ -36,11 +36,12 @@ type CmdTerminalExchange struct {
 // CmdTerminalRunRequest describes an exactly selected helper subprocess whose
 // stdin is a terminal while stdout and stderr remain independently captured.
 type CmdTerminalRunRequest struct {
-	ScopeTestName string
-	Dir           string
-	Env           map[string]string
-	Exchanges     []CmdTerminalExchange
-	Timeout       time.Duration
+	ScopeTestName         string
+	Dir                   string
+	Env                   map[string]string
+	Exchanges             []CmdTerminalExchange
+	Timeout               time.Duration
+	CaptureTerminalOutput bool // Capture writes to the terminal separately from stdout and stderr.
 }
 
 // CmdTerminalRunResult preserves independent output streams and reports
@@ -48,6 +49,7 @@ type CmdTerminalRunRequest struct {
 type CmdTerminalRunResult struct {
 	Stdout            string
 	Stderr            string
+	TerminalOutput    string
 	Err               error
 	Supported         bool
 	UnsupportedReason string
@@ -95,6 +97,7 @@ func (r cmdTerminalSubprocessRunner) Run(t *testing.T, request CmdTerminalRunReq
 
 	var stdout cmdTerminalCapture
 	var stderr cmdTerminalCapture
+	var terminal cmdTerminalCapture
 	cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(request.ScopeTestName)+"$")
 	cmd.Dir = request.Dir
 	cmd.Stdin = allocation.slave
@@ -114,8 +117,12 @@ func (r cmdTerminalSubprocessRunner) Run(t *testing.T, request CmdTerminalRunReq
 	_ = allocation.slave.Close()
 
 	drainDone := make(chan struct{})
+	terminalWriter := io.Discard
+	if request.CaptureTerminalOutput {
+		terminalWriter = &terminal
+	}
 	go func() {
-		_, _ = io.Copy(io.Discard, allocation.master)
+		_, _ = io.Copy(terminalWriter, allocation.master)
 		close(drainDone)
 	}()
 
@@ -133,10 +140,19 @@ func (r cmdTerminalSubprocessRunner) Run(t *testing.T, request CmdTerminalRunReq
 			_ = cmd.Process.Kill()
 			<-childDone
 		}
+		if request.CaptureTerminalOutput {
+			// Let buffered writes drain after the child closes the slave.
+			// Still close the master if the platform does not report EOF.
+			select {
+			case <-drainDone:
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
 		_ = allocation.master.Close()
 		<-drainDone
 		result.Stdout = stdout.String()
 		result.Stderr = stderr.String()
+		result.TerminalOutput = terminal.String()
 	}()
 
 	timeout := request.Timeout

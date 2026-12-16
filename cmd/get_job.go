@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/job"
 	"github.com/grafvonb/c8volt/consts"
 	"github.com/grafvonb/c8volt/toolx"
@@ -17,7 +18,6 @@ var (
 	flagGetJobKey            string
 	flagGetJobState          string
 	flagGetJobType           string
-	flagGetJobProcessKey     string
 	flagGetJobElementKey     string
 	flagGetJobElementID      string
 	flagGetJobWorker         string
@@ -33,57 +33,100 @@ var (
 var getJobCmd = &cobra.Command{
 	Use:   "job",
 	Short: "Inspect or search jobs",
-	Long: `Inspect a job by key or search by state, type, process instance, worker, or retries.
+	Long: `Inspect a job by key or search jobs within a process scope.
 
-Use --retries 0 to find jobs with no retries remaining. Combine filters with AND.
-Use --limit to bound results or --total to count matches.`,
+Job predicates and process predicates combine with AND. Use --state for job
+state, --pi-state for process instance state, and --listener-event-type for
+the event that triggered a listener job. --pi-key accepts one or more owning
+instance keys and cannot be combined with process search predicates.
+--key performs an exact job lookup and excludes search filters.
+Process filters and multiple --pi-key values use literal job type, worker and
+element ID matching.
+
+Use --retries 0 to find jobs with no retries remaining. --batch-size sets the
+job page size, --limit caps matching jobs, and --total counts all matches.
+An empty scope returns an empty result. Incomplete discovery fails the command.
+
+Inspection and update discover jobs independently. Manual task-listener
+completion skips the listener's handler.`,
 	Example: `  c8volt get job --key <job-key>
   c8volt get job --state failed --retries 0 --limit 10
-  c8volt get job --pi-key <process-instance-key> --json`,
-	Args: cobra.NoArgs,
-	Run: func(cmd *cobra.Command, args []string) {
-		if err := validateGetJobFlags(cmd); err != nil {
-			failBeforeCli(cmd, err)
+  c8volt get job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING
+  c8volt get job --pi-key 2251799813711000,2251799813711001 --keys-only`,
+	Args: func(cmd *cobra.Command, args []string) error {
+		if err := cobra.NoArgs(cmd, args); err != nil {
+			return silenceUsageForError(cmd, ferrors.WrapClass(ferrors.ErrInvalidInput, err))
 		}
-		cli, log, cfg, err := NewCli(cmd)
-		if err != nil {
-			handleNewCliError(cmd, log, cfg, fmt.Errorf("error creating c8volt client: %w", err))
-		}
-		if err := requireAutomationSupport(cmd); err != nil {
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, err)
-		}
-		if strings.TrimSpace(flagGetJobKey) != "" {
-			item, err := cli.GetJob(cmd.Context(), flagGetJobKey, collectOptions()...)
+		return nil
+	},
+}
+
+// runGetJob validates and renders keyed inspection or delegates scoped search to the job facade.
+func runGetJob(cmd *cobra.Command, scopeFlags *jobProcessScopeFlags) {
+	if err := validateGetJobFlags(cmd, scopeFlags.changed()...); err != nil {
+		failBeforeCli(cmd, err)
+	}
+	scope, err := scopeFlags.parse(cmd)
+	if err != nil {
+		failBeforeCli(cmd, err)
+	}
+	request := newGetJobSearchRequest(cmd)
+	request.ProcessScope = scope
+	if scope != nil {
+		if len(scope.Keys) == 1 {
+			// A single instance key keeps the original query path and output behavior.
+			request.ProcessInstanceKey = scope.Keys[0]
+			request.ProcessScope = nil
+		} else {
+			request.ElementInstanceKey, err = canonicalScopedJobElementKey(request.ElementInstanceKey)
 			if err != nil {
-				handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("get job: %w", err))
+				failBeforeCli(cmd, err)
 			}
-			if err := jobView(cmd, item); err != nil {
-				handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render job: %w", err))
-			}
-			return
 		}
-		searchRequest := newGetJobSearchRequest(cmd)
-		if flagGetJobTotal {
-			total, err := searchJobsTotal(cmd, cli, searchRequest)
-			if err != nil {
-				handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("get jobs total: %w", err))
-			}
-			if err := processInstanceTotalView(cmd, total); err != nil {
-				handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render jobs total: %w", err))
-			}
-			return
-		}
-		result, renderedIncrementally, err := searchJobsWithPaging(cmd, cli, searchRequest)
+	}
+	cli, log, cfg, err := NewCli(cmd)
+	if err != nil {
+		handleNewCliError(cmd, log, cfg, fmt.Errorf("error creating c8volt client: %w", err))
+	}
+	if err := requireAutomationSupport(cmd); err != nil {
+		handleCommandError(cmd, log, cfg.App.NoErrCodes, err)
+	}
+	if strings.TrimSpace(flagGetJobKey) != "" {
+		item, err := cli.GetJob(cmd.Context(), flagGetJobKey, collectOptions()...)
 		if err != nil {
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("get jobs: %w", err))
+			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("get job: %w", err))
 		}
-		if renderedIncrementally {
-			return
+		if err := jobView(cmd, item); err != nil {
+			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render job: %w", err))
 		}
+		return
+	}
+	if flagGetJobTotal {
+		total, err := searchJobsTotal(cmd, cli, request)
+		if err != nil {
+			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("get jobs total: %w", err), getJobSearchFailureMessage("get jobs total", request, cfg.App.CamundaVersion, err))
+		}
+		if err := processInstanceTotalView(cmd, total); err != nil {
+			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render jobs total: %w", err))
+		}
+		return
+	}
+	result, renderedIncrementally, err := searchJobsWithPaging(cmd, cli, request)
+	if err != nil {
+		failure := fmt.Errorf("get jobs: %w", err)
+		if commandUsesSharedEnvelope(cmd, pickMode()) && len(result.Items) > 0 {
+			if renderErr := jobSearchFailureView(cmd, result, failure); renderErr != nil {
+				log.Error("render jobs: could not write partial result")
+			}
+			exitAfterRenderedResult(cfg.App.NoErrCodes, failure)
+		}
+		handleCommandError(cmd, log, cfg.App.NoErrCodes, failure, getJobSearchFailureMessage("get jobs", request, cfg.App.CamundaVersion, err))
+	}
+	if !renderedIncrementally {
 		if err := jobsView(cmd, result); err != nil {
 			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render jobs: %w", err))
 		}
-	},
+	}
 }
 
 func init() {
@@ -93,7 +136,6 @@ func init() {
 	fs.StringVarP(&flagGetJobKey, "key", "k", "", "job key for exact lookup; omit to list or search jobs")
 	fs.StringVarP(&flagGetJobState, "state", "s", "", "Camunda job state to filter in search mode; case-insensitive")
 	fs.StringVar(&flagGetJobType, "type", "", "job type to filter in search mode")
-	fs.StringVar(&flagGetJobProcessKey, "pi-key", "", "process instance key to filter in search mode")
 	fs.StringVar(&flagGetJobElementKey, "element-instance-key", "", "element instance key to filter in search mode")
 	fs.StringVar(&flagGetJobElementID, "element-id", "", "BPMN element ID to filter in search mode")
 	fs.StringVar(&flagGetJobWorker, "worker", "", "worker name to filter in search mode")
@@ -105,15 +147,21 @@ func init() {
 	fs.BoolVar(&flagGetJobTotal, "total", false, "return only the numeric total of matching jobs")
 	fs.IntVar(&flagGetErrorMessageLimit, "error-message-limit", 0, "maximum characters to show for error messages; 0 keeps full messages")
 
+	scopeFlags := registerJobProcessScopeFlags(getJobCmd)
+	getJobCmd.Run = func(cmd *cobra.Command, _ []string) {
+		runGetJob(cmd, scopeFlags)
+	}
 	useInvalidInputFlagErrors(getJobCmd)
 	setCommandMutation(getJobCmd, CommandMutationReadOnly)
 	setContractSupport(getJobCmd, ContractSupportFull)
 	setAutomationSupport(getJobCmd, AutomationSupportFull, "supports shared machine output and unattended job reads")
 }
 
-func validateGetJobFlags(cmd *cobra.Command) error {
-	searchFlags := changedGetJobSearchFlags(cmd)
-	if strings.TrimSpace(flagGetJobKey) != "" && len(searchFlags) > 0 {
+// validateGetJobFlags checks job search controls and excludes them from exact lookups.
+func validateGetJobFlags(cmd *cobra.Command, scopeFlags ...string) error {
+	searchFlags := append(changedGetJobSearchFlags(cmd), scopeFlags...)
+	explicitKeyWithScope := len(scopeFlags) > 0 && cmd != nil && cmd.Flags().Changed("key")
+	if len(searchFlags) > 0 && (strings.TrimSpace(flagGetJobKey) != "" || explicitKeyWithScope) {
 		return mutuallyExclusiveFlagsf("--key cannot be combined with job search filters: %s", strings.Join(searchFlags, ", "))
 	}
 	if err := validateGetJobSearchFlags(cmd); err != nil {
@@ -190,7 +238,6 @@ func newGetJobSearchRequest(cmd *cobra.Command) job.SearchRequest {
 	req := job.SearchRequest{
 		State:              normalizedJobState(flagGetJobState),
 		Type:               flagGetJobType,
-		ProcessInstanceKey: flagGetJobProcessKey,
 		ElementInstanceKey: flagGetJobElementKey,
 		ElementId:          flagGetJobElementID,
 		Worker:             flagGetJobWorker,
@@ -283,6 +330,7 @@ func normalizedJobEnum(value string, valid []string) string {
 	return canonical
 }
 
+// changedGetJobSearchFlags reports existing job predicates and result controls for keyed-mode validation.
 func changedGetJobSearchFlags(cmd *cobra.Command) []string {
 	if cmd == nil {
 		return nil
@@ -290,7 +338,6 @@ func changedGetJobSearchFlags(cmd *cobra.Command) []string {
 	names := []string{
 		"state",
 		"type",
-		"pi-key",
 		"element-instance-key",
 		"element-id",
 		"worker",

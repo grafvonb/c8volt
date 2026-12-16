@@ -17,13 +17,6 @@ func searchJobsWithPaging(cmd *cobra.Command, cli job.API, request job.SearchReq
 	autoContinue := shouldAutoContinueJobSearchPages(cmd)
 	processedTotal := 0
 	pageNumber := 0
-	printFoundAndReturn := func() (job.SearchResult, bool, error) {
-		if incremental {
-			jobSearchSummaryView(cmd, processedTotal)
-			return job.SearchResult{}, true, nil
-		}
-		return job.SearchResult{}, false, nil
-	}
 
 	result, err := cli.SearchJobsPages(cmd.Context(), request, func(step job.SearchPageStep) (job.SearchPageAction, error) {
 		page := step.Page
@@ -31,6 +24,10 @@ func searchJobsWithPaging(cmd *cobra.Command, cli job.API, request job.SearchReq
 		pageNumber++
 		processedTotal = int(step.CumulativeCount)
 		total, totalKind := jobOpsReportedTotal(page)
+		if request.ProcessScope != nil {
+			// Scoped pages retain raw totals for traversal. Their displayed count is the selected cumulative count.
+			total, totalKind = nil, ops.TotalCertaintyUnknown
+		}
 		printBasicSearchOpsProgress(cmd, basicSearchProgressMetadata{
 			Command:            "get job",
 			CoreResource:       "job",
@@ -72,13 +69,10 @@ func searchJobsWithPaging(cmd *cobra.Command, cli job.API, request job.SearchReq
 		}
 		return job.SearchPageActionContinue, nil
 	}, collectOptions()...)
-	if err != nil {
-		return job.SearchResult{}, false, err
+	if err == nil && incremental {
+		jobSearchSummaryView(cmd, processedTotal)
 	}
-	if incremental {
-		return printFoundAndReturn()
-	}
-	return job.SearchResult{Items: result.Items, Limit: result.Limit}, false, nil
+	return job.SearchResult{Items: result.Items, Limit: result.Limit}, incremental, err
 }
 
 func searchJobsTotal(cmd *cobra.Command, cli job.API, request job.SearchRequest) (int64, error) {

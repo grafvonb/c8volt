@@ -1353,10 +1353,20 @@ func TestCommandCapabilityForCommand_GetAndUpdateJobContract(t *testing.T) {
 	})
 	require.Contains(t, getCapability.Flags, FlagContract{
 		Name:        "pi-key",
+		Type:        "stringArray",
+		Repeated:    true,
+		Description: "process instance key to filter jobs (repeat or separate keys with commas)",
+	})
+	require.Contains(t, getCapability.Flags, FlagContract{
+		Name:        "bpmn-process-id",
+		Shorthand:   "b",
 		Type:        "string",
-		Required:    false,
-		Repeated:    false,
-		Description: "process instance key to filter in search mode",
+		Description: "BPMN process ID to filter jobs",
+	})
+	require.Contains(t, getCapability.Flags, FlagContract{
+		Name:        "pi-state",
+		Type:        "string",
+		Description: "process instance state: all, active, suspended (Camunda 8.10+), completed, canceled, terminated",
 	})
 	require.Contains(t, getCapability.Flags, FlagContract{
 		Name:        "element-instance-key",
@@ -1439,6 +1449,14 @@ func TestCommandCapabilityForCommand_GetAndUpdateJobContract(t *testing.T) {
 	require.Contains(t, updateCapability.AutomationNotes, "non-mutating dry-run previews")
 	require.Contains(t, updateCapability.OutputModes, OutputModeContract{Name: "json", Supported: true, MachinePreferred: true})
 	require.NotContains(t, updateCapability.OutputModes, OutputModeContract{Name: "keys-only", Supported: true})
+
+	for _, flag := range getCapability.Flags {
+		if registered := getJobCmd.Flags().Lookup(flag.Name); registered != nil {
+			if _, scoped := registered.Annotations[jobProcessScopeFlag]; scoped {
+				require.Contains(t, updateCapability.Flags, flag)
+			}
+		}
+	}
 
 	require.Contains(t, updateCapability.Flags, FlagContract{
 		Name:        "key",

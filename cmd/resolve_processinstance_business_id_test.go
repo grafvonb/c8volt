@@ -68,7 +68,8 @@ func newBusinessIDResolveFixture(t *testing.T, empty bool, failure string) (*bus
 		incident := func(k, pi, state string) map[string]any {
 			return map[string]any{"incidentKey": k, "processInstanceKey": pi, "state": state, "tenantId": "tenant-a", "jobKey": "job-" + k, "elementInstanceKey": "scope-" + k}
 		}
-		if failure != "no-incidents" && (key == "102" || key == "202") && !slices.Contains(f.writes.Snapshot(), "i"+key) {
+		replayedIncident := failure != "no-incidents" && (key == "102" || key == "202") && !slices.Contains(f.writes.Snapshot(), "i"+key)
+		if replayedIncident {
 			items = append(items, incident("i"+key, key, "ACTIVE"), incident("i"+key, key, "ACTIVE"))
 		}
 		if key == "101" {
@@ -77,7 +78,11 @@ func newBusinessIDResolveFixture(t *testing.T, empty bool, failure string) (*bus
 		if family.afterApproval.Load() || len(f.writes.Snapshot()) > 0 {
 			items = append(items, incident("new-"+key, key, "ACTIVE"))
 		}
-		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"items": items, "page": map[string]any{"totalItems": len(items), "hasMoreTotalItems": false}}))
+		total := len(items)
+		if replayedIncident {
+			total--
+		}
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"items": items, "page": map[string]any{"totalItems": total, "hasMoreTotalItems": false}}))
 	}))
 	t.Cleanup(server.Close)
 	return f, server

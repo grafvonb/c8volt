@@ -167,6 +167,7 @@ func TestWaitForIncidentResolvedPollsUntilNotFound(t *testing.T) {
 	require.Equal(t, 2, attempts)
 }
 
+// TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly waits only for incidents selected at the start.
 func TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly(t *testing.T) {
 	t.Parallel()
 
@@ -186,7 +187,7 @@ func TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly(t *testing.T
 			}
 			return &camundav88.SearchProcessInstanceIncidentsResponse{
 				HTTPResponse: testHTTPResponse(http.StatusOK),
-				JSON200:      &camundav88.IncidentSearchQueryResult{Items: new(items)},
+				JSON200:      &camundav88.IncidentSearchQueryResult{Items: new(items), Page: camundav88.SearchQueryPageResponse{TotalItems: int64(len(items))}},
 			}, nil
 		},
 	})
@@ -199,6 +200,7 @@ func TestWaitForProcessInstanceIncidentsResolvedPollsInitialSetOnly(t *testing.T
 	require.Equal(t, 2, attempts)
 }
 
+// TestSearchProcessInstanceIncidentsUsesRequestedStateScope filters direct ownership and requested states locally.
 func TestSearchProcessInstanceIncidentsUsesRequestedStateScope(t *testing.T) {
 	t.Parallel()
 
@@ -227,7 +229,7 @@ func TestSearchProcessInstanceIncidentsUsesRequestedStateScope(t *testing.T) {
 					require.NotNil(t, body.Page)
 					return &camundav88.SearchProcessInstanceIncidentsResponse{
 						HTTPResponse: testHTTPResponse(http.StatusOK),
-						JSON200: &camundav88.IncidentSearchQueryResult{Items: new([]camundav88.IncidentResult{
+						JSON200: &camundav88.IncidentSearchQueryResult{Page: camundav88.SearchQueryPageResponse{TotalItems: 6}, Items: new([]camundav88.IncidentResult{
 							{IncidentKey: new("active"), ProcessInstanceKey: new("2251799813685250"), State: new(camundav88.IncidentResultStateACTIVE)},
 							{IncidentKey: new("pending"), ProcessInstanceKey: new("2251799813685250"), State: new(camundav88.IncidentResultStatePENDING)},
 							{IncidentKey: new("resolved"), ProcessInstanceKey: new("2251799813685250"), State: new(camundav88.IncidentResultStateRESOLVED)},

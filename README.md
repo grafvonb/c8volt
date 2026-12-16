@@ -74,6 +74,22 @@ c8volt update job --key <job-key> --set-retries 3 --dry-run
 c8volt resolve incident --key <incident-key> --dry-run
 ```
 
+Inspect jobs by process scope with [`get job`](docs/cli/c8volt_get_job.md) and preview completion with [`update job --complete`](docs/cli/c8volt_update_job.md).
+
+```bash
+c8volt get job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING
+c8volt update job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING --complete --dry-run
+c8volt get job --pi-key 2251799813711000,2251799813711001 --state created --keys-only
+```
+
+Job and process filters combine with AND. Use `--state` for job state and `--pi-state` for instance state. An active instance can own a listener for the `CANCELING` event. Use `--pi-key` for explicit owning instances, or use process search filters such as `-b`, `--pd-key`, `--pi-state`, or variables. `--pd-version` and `--pd-version-tag` require `-b`. `--limit` caps matching jobs and `--total` counts them across pages. An exhausted empty scope returns an empty result. Incomplete discovery fails the command.
+
+When using process search filters or multiple owning instances, both commands match job type, worker and element ID literally, including surrounding whitespace.
+
+Manual task-listener completion skips its handler. Job inspection and a later update select jobs independently, so the matching set can change. An update finishes discovery and freezes process membership and selected job keys before confirmation. It rechecks each selected job before completion.
+
+If writing the job completion result to stdout fails, the command logs one error. A discovery or completion failure still determines the exit code.
+
 [Inspect native user tasks](docs/cli/c8volt_get_user-task.md) and [assign or complete them](docs/cli/c8volt_update_user-task.md):
 
 ```bash

@@ -791,3 +791,86 @@ func TestUpdateJobBulkCompletionEmptyStdinTerminal(t *testing.T) {
 		})
 	}
 }
+
+// TestJobProcessScopeCompletionPreviewParity compares a stalled-cancellation preview with inspection.
+func TestJobProcessScopeCompletionPreviewParity(t *testing.T) {
+	const listener = `,"kind":"TASK_LISTENER","listenerEventType":"CANCELING"}`
+	row := strings.TrimSuffix(scopedJobRow, "}") + listener
+	outside := strings.NewReplacer("2251799813711967", "2251799813711968", "2251799813711000", "2251799813711001").Replace(row)
+	exchanges := []scopeReadExchange{
+		{path: "/v2/process-instances/search", filter: map[string]any{"processDefinitionId": "order", "state": "ACTIVE"}, response: `{"items":[{"processInstanceKey":"2251799813711000","processDefinitionId":"order","state":"ACTIVE","tenantId":"tenant-a"}],"page":{"totalItems":1}}`},
+		{path: "/v2/jobs/search", filter: map[string]any{"processDefinitionId": "order", "processInstanceKey": "2251799813711000", "kind": "TASK_LISTENER", "listenerEventType": "CANCELING"}, response: `{"items":[` + row + "," + outside + `],"page":{"totalItems":2}}`},
+	}
+	flags := []string{"-b", "order", "--pi-state", "active", "--kind", "TASK_LISTENER", "--listener-event-type", "CANCELING", "--limit", "1"}
+	readCfg := newScopeReadFixture(t, "8.9", exchanges...)
+	read, stderr := executeRootForJobTestWithSeparateOutputs(t, append([]string{"--config", readCfg, "--tenant", "tenant-a", "get", "job", "--keys-only"}, flags...)...)
+	require.Empty(t, stderr)
+	require.Equal(t, "2251799813711967\n", read)
+	updateCfg := newScopeReadFixture(t, "8.9", exchanges...)
+	out, stderr := executeRootForJobTestWithSeparateOutputs(t, append([]string{"--config", updateCfg, "--tenant", "tenant-a", "update", "job", "--complete", "--dry-run", "--quiet", "--json"}, flags...)...)
+	require.Empty(t, stderr)
+	payload := requireJSONObject(t, decodeBulkCompletionEnvelope(t, out)["payload"])
+	require.Equal(t, "preview", payload["status"])
+	require.True(t, payload["limited"].(bool))
+	require.NotContains(t, payload, "outcomes")
+	candidates := payload["candidates"].([]any)
+	require.Len(t, candidates, 1)
+	require.Equal(t, strings.TrimSpace(read), requireJSONObject(t, candidates[0])["key"])
+	require.NotContains(t, requireJSONObject(t, candidates[0]), "processDefinitionKey")
+}
+
+// TestJobProcessScopeCompletionProofFailure checks original error exits and no text after a single failure envelope.
+func TestJobProcessScopeCompletionProofFailure(t *testing.T) {
+	for _, test := range []struct {
+		name, path string
+		flags      []string
+	}{
+		{name: "definition", path: "/v2/process-definitions/search", flags: []string{"-b", "order", "--pd-version-tag", "stable"}},
+		{name: "instance", path: "/v2/process-instances/search", flags: []string{"--pi-state", "active"}},
+		{name: "jobs", path: "/v2/jobs/search", flags: []string{"-b", "order"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := newScopeReadFixture(t, "8.9", scopeReadExchange{path: test.path, status: 400, response: `{"title":"Bad Request","detail":"selection failed"}`})
+			args := append([]string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete", "--json", "--auto-confirm"}, test.flags...)
+			out, stderr, err := runBulkCompletionTerminal(t, args, "configured", true, false, nil)
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			require.Equal(t, 2, exitErr.ExitCode())
+			require.Empty(t, stderr)
+			envelope := decodeBulkCompletionEnvelope(t, out)
+			require.Equal(t, "invalid", envelope["outcome"])
+			require.Equal(t, "invalid_input", envelope["class"])
+			report := requireJSONObject(t, envelope["payload"])
+			require.Equal(t, "preparation_failed", report["status"])
+			require.Equal(t, []any{}, report["candidates"])
+			require.NotContains(t, report, "outcomes")
+		})
+	}
+}
+
+// TestJobProcessScopeCompletionEmptyRoutes distinguishes an empty job page from exhausted instance membership.
+func TestJobProcessScopeCompletionEmptyRoutes(t *testing.T) {
+	for _, test := range []struct {
+		name, path string
+		filter     map[string]any
+		flags      []string
+		pages      float64
+	}{
+		{name: "native", path: "/v2/jobs/search", filter: map[string]any{"processDefinitionId": "order"}, flags: []string{"-b", "order"}, pages: 1},
+		{name: "instance", path: "/v2/process-instances/search", filter: map[string]any{"state": "ACTIVE"}, flags: []string{"--pi-state", "active"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := newScopeReadFixture(t, "8.9", scopeReadExchange{path: test.path, filter: test.filter, response: emptyScopedPage})
+			flags := append([]string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete", "--quiet", "--json", "--automation", "--no-wait"}, test.flags...)
+			out, stderr := executeRootForJobTestWithSeparateOutputs(t, flags...)
+			require.Empty(t, stderr)
+			envelope := decodeBulkCompletionEnvelope(t, out)
+			require.Equal(t, "succeeded", envelope["outcome"])
+			payload := requireJSONObject(t, envelope["payload"])
+			require.Equal(t, test.pages, payload["pageCount"])
+			require.Equal(t, "exhausted", payload["completionReason"])
+			require.Equal(t, []any{}, payload["outcomes"])
+			require.NotContains(t, payload, "candidates")
+		})
+	}
+}
