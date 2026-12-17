@@ -1402,7 +1402,19 @@ func TestOpsPurgeAllProcessDefinitionsCommandHelper(t *testing.T) {
 	root.SetArgs(append([]string{"--config", os.Getenv("C8VOLT_TEST_CONFIG")}, args...))
 	root.SetOut(os.Stdout)
 	root.SetErr(errWriter)
-	if err := root.Execute(); err != nil {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if url := os.Getenv("C8VOLT_TEST_ALL_PD_PURGE_INTERRUPT_URL"); url != "" {
+		go func() {
+			client := &http.Client{Timeout: 15 * time.Second}
+			resp, err := client.Get(url)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			cancel()
+		}()
+	}
+	if err := root.ExecuteContext(ctx); err != nil {
 		handleBootstrapError(root, err)
 	}
 	os.Exit(0)

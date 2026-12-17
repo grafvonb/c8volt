@@ -122,8 +122,9 @@ report. Use --auto-confirm for unattended execution.`,
 			abortOpsPurgeAllProcessDefinitionsAfterReport(cmd, log, cfg, result, fmt.Errorf("ops purge all process definitions: %w", err))
 			return
 		}
-		if err := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result)); err != nil {
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("write ops purge all process definitions audit report: %w", err))
+		if reportErr := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result)); reportErr != nil {
+			exitOpsPurgeAllProcessDefinitionsFailure(cmd, log, cfg, result, nil, reportErr)
+			return
 		}
 		if err := renderOpsPurgeAllProcessDefinitionsResult(cmd, result); err != nil {
 			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render ops purge all process definitions: %w", err))
@@ -223,15 +224,19 @@ func rejectOpsPurgeAllProcessDefinitionsPlanRequiringForce(plan ops.AllProcessDe
 
 // abortOpsPurgeAllProcessDefinitionsAfterReport writes available audit data before surfacing local aborts.
 func abortOpsPurgeAllProcessDefinitionsAfterReport(cmd *cobra.Command, log *slog.Logger, cfg *config.Config, result ops.AllProcessDefinitionsPurgeResult, err error) {
-	reportFailed := false
-	if reportErr := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result)); reportErr != nil {
-		reportFailed = true
-		err = fmt.Errorf("%w; write audit report: %v", err, reportErr)
-	}
-	if renderErr := renderOpsPurgeAllProcessDefinitionsFailure(cmd, log, result, err, reportFailed); renderErr != nil {
+	reportErr := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result))
+	exitOpsPurgeAllProcessDefinitionsFailure(cmd, log, cfg, result, err, reportErr)
+}
+
+func exitOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Logger, cfg *config.Config, result ops.AllProcessDefinitionsPurgeResult, purgeErr, reportErr error) {
+	if renderErr := renderOpsPurgeAllProcessDefinitionsFailure(cmd, log, result, purgeErr, reportErr); renderErr != nil {
 		log.Error("could not render process-definition purge result")
 	}
-	exitAfterRenderedResult(cfg.App.NoErrCodes, err)
+	if purgeErr == nil {
+		exitAfterRenderedResult(cfg.App.NoErrCodes, reportErr)
+		return
+	}
+	exitAfterRenderedResult(cfg.App.NoErrCodes, purgeErr)
 }
 
 // markOpsPurgeAllProcessDefinitionsLocalFailure records local blockers in the audit report shape.

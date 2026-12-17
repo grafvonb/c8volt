@@ -16,6 +16,7 @@ Started: 2026-12-17T09:47:55Z
 - `DeleteProcessDefinitionResources` leaves unstarted slots unkeyed. Opt-in purge includes only keyed rows and retains request keys and status codes after failed confirmation. Confirmation failures contribute failed rows even after an accepted resource response.
 - In the command's two-call flow, opt-in carries `ApprovedPlan`; the ordinary path still carries discovered keys and scope status. Authoritatively empty discovery skips the prompt and executes without another discovery. Definitions with no affected family use the ordinary confirmation wording and do not search for jobs.
 - Listener summaries and verbose typed outcomes use `renderHumanLine`. Failure rendering preserves one shared JSON envelope or one bounded configured ERROR; Markdown and JSON audit output use the independent report projection.
+- Keep purge and audit-write errors separate through rendering. A failed write after successful deletion still returns the workflow result in the failure envelope. If both fail, the purge determines the class and exit code; the write failure adds detail only. Listener work alone does not permit overwriting an audit file.
 
 ## Decisions
 
@@ -23,6 +24,7 @@ Started: 2026-12-17T09:47:55Z
 - Validate scope and stage controls before using approved keys. Keep the definition limit separate from family membership and future job searches.
 - A pending observation on an already handled key blocks the clean-round check. The coordinator uses full-batch observations and one bounded exact read per outstanding accepted key per round. Missing exact reads can recover within the original deadline. Derived execution batches never resubmit a handled key.
 - Opt-in execution verifies advertised resource history support before cancellation and requires the job service only for a nonempty family. An empty family requires a fresh definition count without job discovery. History and definition deletion use the original caller context and explicit wait choice.
+- A caller cancellation during job paging is not malformed gateway evidence. Check the caller context after the page read before applying the incomplete-search classification for the internal empty-page budget.
 
 ## Gotchas
 
@@ -36,6 +38,7 @@ Started: 2026-12-17T09:47:55Z
 - T003 passed the focused ops, process-definition and job checks and `go test -race -count=1 ./internal/services/ops/... ./internal/services/processdefinition/... ./internal/services/processinstance/... ./internal/services/job/... ./internal/services/common ./c8volt/ops ./c8volt/job`. Use `testing/synctest` with in-process ports for deterministic expiry and polling tests.
 - `TestPurgeSkipListenersClientWorkflow` drives the public facade and actual 8.9 and 8.10 adapters through a test-owned HTTP transport inside `testing/synctest`. T004 passed focused facade, ops, process-instance, process-definition and resource tests, the race-enabled service and facade suite, and the existing all-process-definitions command regressions.
 - T005 passed the focused `./cmd` race suite, `go vet ./cmd`, `make docs-content`, and `make test PKG=./cmd` in the isolated environment. Use the Makefile's 20-minute timeout for the full command package; Go's 10-minute default expired near the end of the suite.
+- T006 passed the quickstart's focused CLI matrix and `make test PKG=./...` without live tags. The command trace covers both supported versions and both wait choices, plus a failed final page and a subprocess context interruption.
 
 ## Do Not Repeat
 
@@ -44,5 +47,4 @@ Started: 2026-12-17T09:47:55Z
 
 ## Current Handoff
 
-- T006 in User Story 3 is dependency-ready after T005. Recheck `tasks.md`, then extend the CLI traces for both supported versions and wait modes, and cover secondary audit-write failure and overwrite protection without losing the primary failure or partial results.
-- `purgeListenerCommandFixture` and the real terminal helper already cover consent and a partial listener failure with typed listener/deletion evidence, separate streams, and configured logging. Extend those fixtures rather than duplicating command plumbing. T006 owns the final cross-package validation.
+- Feature complete; no handoff required.

@@ -280,6 +280,9 @@ func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, scope 
 			return err
 		}
 		page, err := ports.Search(pageCtx, query, request, opts...)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if pageCtx.Err() != nil {
 			return fmt.Errorf("%w: incomplete job search: %w", d.ErrMalformedResponse, pageCtx.Err())
 		}

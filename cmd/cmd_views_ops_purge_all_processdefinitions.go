@@ -339,14 +339,25 @@ func opsPurgeAllProcessDefinitionsUnfinishedSummary(plan ops.AllProcessDefinitio
 
 // renderOpsPurgeAllProcessDefinitionsFailure preserves partial machine evidence
 // while emitting a single bounded diagnostic through the configured logger.
-func renderOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Logger, result ops.AllProcessDefinitionsPurgeResult, err error, reportFailed bool) error {
+func renderOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Logger, result ops.AllProcessDefinitionsPurgeResult, purgeErr, reportErr error) error {
 	if commandUsesSharedEnvelope(cmd, pickMode()) {
+		err := purgeErr
+		if err == nil {
+			err = fmt.Errorf("write ops purge all process definitions audit report: %w", reportErr)
+		}
 		envelope := resultEnvelopeForError(cmd, err)
+		if purgeErr != nil && reportErr != nil {
+			envelope.Detail.Message += fmt.Sprintf("; write audit report: %v", reportErr)
+		}
 		envelope.Payload = result
 		return renderResultEnvelope(cmd, envelope)
 	}
+	if purgeErr == nil {
+		log.Error(fmt.Sprintf("process-definition purge: audit report could not be written (purge outcome %s, deletion %s)", result.Outcome, result.Deletion.Status))
+		return nil
+	}
 	suffix := ""
-	if reportFailed {
+	if reportErr != nil {
 		suffix = "; audit report could not be written"
 	}
 	if result.Deletion.Status == ops.WorkflowStepStatusConfirmationFailed {
@@ -355,7 +366,7 @@ func renderOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Lo
 	}
 	if result.Listeners != nil {
 		renderOpsPurgeAllProcessDefinitionsListenerItems(cmd, *result.Listeners)
-		log.Error(formatOpsPurgeAllProcessDefinitionsListenerFailure(result, err) + suffix)
+		log.Error(formatOpsPurgeAllProcessDefinitionsListenerFailure(result, purgeErr) + suffix)
 		return nil
 	}
 	if result.DeletePlan.RequiresForce && result.Deletion.Status == ops.WorkflowStepStatusBlocked {
@@ -368,7 +379,7 @@ func renderOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Lo
 			accepted++
 		}
 	}
-	log.Error(fmt.Sprintf("process-definition purge: selected %d, accepted %d; outcome unconfirmed; %s", len(result.Discovery.CandidateProcessDefinitionKeys), accepted, boundedCommandFailureReason(err)) + suffix)
+	log.Error(fmt.Sprintf("process-definition purge: selected %d, accepted %d; outcome unconfirmed; %s", len(result.Discovery.CandidateProcessDefinitionKeys), accepted, boundedCommandFailureReason(purgeErr)) + suffix)
 	return nil
 }
 

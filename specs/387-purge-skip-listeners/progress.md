@@ -157,3 +157,23 @@ Started: 2026-12-17 10:47:55
 - Traced classified partial failure through facade conversion, configured bounded logging or a single JSON envelope, audit output and the original exit class. Isolated fixtures verified previews, consent and refusal, partial results, and plain and structured logger behavior.
 - Focused command checks with and without race detection, `go vet ./cmd`, `make docs-content`, `git diff --check`, and `make test PKG=./cmd` passed. The initial full command run hit Go's default 10-minute timeout; the Makefile's 20-minute run passed. No live engine checks were run.
 ---
+## Iteration 2 - 2026-12-17 13:22
+**Work Unit**: User Story 3, T006 - preserve partial results and audit failures; completed
+**Tasks Completed**:
+- [x] T006: Preserve classified purge results and audit-write failures; verify both wait modes and the final race suite.
+**Tasks Remaining in Work Unit**: 0
+**Commit**: This work-unit commit
+**Files Changed**:
+- cmd/cmd_views_ops_purge_all_processdefinitions.go
+- cmd/ops_purge_all_processdefinitions.go
+- cmd/ops_purge_all_processdefinitions_listeners_test.go
+- cmd/ops_purge_all_processdefinitions_test.go
+- internal/services/job/completion/prepare.go
+- specs/387-purge-skip-listeners/progress.md
+- specs/387-purge-skip-listeners/ralph-memory.md
+- specs/387-purge-skip-listeners/tasks.md
+**Learnings**:
+- The facade converts the primary service error while retaining its result. The command renders one failure envelope or one bounded configured ERROR, then exits using the primary cause. A secondary write failure changes neither classification nor exit override. A write failure after success retains deletion evidence and does not claim an audit file was written.
+- Isolated subprocess traces on 8.9 and 8.10 verify exact owner scope, delayed and stale listener jobs, worker completion, post-terminal search, child-first history, batch confirmation, deferred history and explicit no-wait. A failed final page prevents deletion in both modes. Caller interruption preserves the accepted listener submission without claiming it was observed. The existing ordinary purge regression rejects job requests.
+- The focused quickstart CLI matrix, `go vet ./cmd ./internal/services/job/completion`, `golangci-lint run --new-from-rev=HEAD ./cmd ./internal/services/job/completion`, `make docs-content`, `make test PKG=./...` and `git diff --check` passed in the isolated environment. Regeneration changed only the homepage build stamp, which was left out. No live engine checks were run; real job visibility, worker timing and cascading cancellation remain unverified.
+---
