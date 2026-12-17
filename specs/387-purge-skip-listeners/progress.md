@@ -44,3 +44,26 @@ Started: 2026-12-17 10:47:55
 - Verified raw definition order, sparse pages, exact continuation, shared families, approval mismatches, detached JSON projections and classified partial results with isolated fixtures.
 - Focused tests passed. Race-enabled checks passed in domain, facade, ops, process-definition and process-instance packages and through the existing purge CLI regressions. Real engine behavior remains unverified.
 ---
+
+---
+## Iteration 2 - 2026-12-17 11:09
+**Work Unit**: Phase 2 Foundational, T002 scoped listener batch completed
+**Tasks Completed**:
+- [x] T002: Validate complete listener searches and derive detached batches for previously unhandled jobs.
+**Tasks Remaining in Work Unit**: 0
+**Commit**: This work-unit commit
+**Files Changed**:
+- internal/domain/job_completion_scope.go
+- internal/services/job/completion/execute.go
+- internal/services/job/completion/listeners.go
+- internal/services/job/completion/listeners_test.go
+- internal/services/job/completion/prepare.go
+- internal/services/job/completion/reconcile.go
+- internal/services/job/scoped_search_test.go
+- specs/387-purge-skip-listeners/progress.md
+- specs/387-purge-skip-listeners/ralph-memory.md
+- specs/387-purge-skip-listeners/tasks.md
+**Learnings**:
+- A complete round can have pending jobs and an empty execution subset. Retain the full observations and fail the round on conflicting duplicate facts or unknown listener states.
+- Focused job tests and race-enabled job service, domain, common and facade tests passed. Isolated 8.9 and 8.10 fixtures verified scoped requests, exact rechecks and empty completion variables. Real engine behavior remains unverified.
+---
