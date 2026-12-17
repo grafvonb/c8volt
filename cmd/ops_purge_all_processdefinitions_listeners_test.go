@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -662,7 +663,8 @@ func TestPurgeSkipListenersCommandAuditFailure(t *testing.T) {
 		{name: "protected quiet", blocked: true, flags: []string{"--quiet"}, exit: exitcode.InvalidArgs},
 		{name: "protected exit override", blocked: true, machine: true, flags: []string{"--no-err-codes"}},
 		{name: "write failure after success JSON", machine: true, exit: exitcode.Error},
-		{name: "write failure after success human", flags: []string{"--quiet"}, exit: exitcode.Error},
+		{name: "write failure after success quiet", flags: []string{"--quiet"}, exit: exitcode.Error},
+		{name: "write failure after success verbose", flags: []string{"--verbose"}, exit: exitcode.Error},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -692,11 +694,17 @@ func TestPurgeSkipListenersCommandAuditFailure(t *testing.T) {
 			}
 			if !tc.machine {
 				require.Empty(t, stdout)
-				want := "process-definition purge: audit report could not be written (purge outcome deleted, deletion submitted)"
+				want := "process-definition purge: audit report could not be written (purge outcome deleted, deletion submitted); cancellation listeners: confirmed (2 completed search round(s), 1 attempted, 1 accepted, 1 observed completed); process-instance history deletion: submitted"
 				if tc.blocked {
 					want = "process-definition purge failed during listener completion (2 completed search round(s), 3 attempted, 1 accepted, 1 observed completed). deletion requests started (history false, definitions 0). gateway HTTP 400: request rejected; check the selected profile and service configuration; audit report could not be written"
 				}
-				require.Equal(t, [][2]string{{"ERROR", want}}, bulkCompletionDiagnosticRecords(t, stderr, "json"))
+				records := bulkCompletionDiagnosticRecords(t, stderr, "json")
+				if len(tc.flags) > 0 && tc.flags[0] == "--verbose" {
+					require.Contains(t, records, [2]string{"INFO", "cancellation listener: jobKey=701 processInstanceKey=" + purgeListenerOwnerKey + " submission=accepted observation=completed"})
+					records = slices.DeleteFunc(records, func(record [2]string) bool { return record[0] != "ERROR" })
+				}
+				require.Equal(t, [][2]string{{"ERROR", want}}, records)
+				require.NotContains(t, stderr, "report: written")
 				return
 			}
 			require.Empty(t, stderr)
@@ -715,6 +723,26 @@ func TestPurgeSkipListenersCommandAuditFailure(t *testing.T) {
 				require.Equal(t, "confirmed", requireJSONObject(t, payload["listeners"])["status"])
 				require.Equal(t, "submitted", requireJSONObject(t, payload["deletion"])["status"])
 			}
+		})
+	}
+}
+
+func TestPurgeSkipListenersHistoryConflictDiagnostics(t *testing.T) {
+	for _, version := range []string{"8.9", "8.10"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			f := &purgeListenerCommandFixture{version: version, nested: true, failAt: "history conflict"}
+			server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
+			t.Cleanup(server.Close)
+			args := []string{"ops", "purge", "apd", "--key", purgeListenerDefinitionKey, "--force", "--skip-listeners",
+				"--auto-confirm", "--workers=1", "--verbose"}
+			stdout, stderr, err := runPurgeListenerSubprocess(t, writeTestConfigForVersion(t, server.URL, version), args)
+			requirePurgeListenerExit(t, err, exitcode.Conflict, stdout+stderr)
+			require.Empty(t, stdout)
+			require.NotContains(t, stderr, "use --force")
+			require.Equal(t, 1, strings.Count(stderr, "ERROR process-definition purge failed during instance history deletion"))
+			require.Equal(t, []string{"cancel", "search 1", "search 2", "search 3", "complete 701", "search 4",
+				"complete 702", "search 5", "search 6", "drain", "delete history " + purgeListenerChildKey}, f.events.Snapshot())
 		})
 	}
 }

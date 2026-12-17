@@ -353,7 +353,13 @@ func renderOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Lo
 		return renderResultEnvelope(cmd, envelope)
 	}
 	if purgeErr == nil {
-		log.Error(fmt.Sprintf("process-definition purge: audit report could not be written (purge outcome %s, deletion %s)", result.Outcome, result.Deletion.Status))
+		message := fmt.Sprintf("process-definition purge: audit report could not be written (purge outcome %s, deletion %s)", result.Outcome, result.Deletion.Status)
+		if listeners := result.Listeners; listeners != nil {
+			renderOpsPurgeAllProcessDefinitionsListenerItems(cmd, *listeners)
+			message += fmt.Sprintf("; cancellation listeners: %s (%s); process-instance history deletion: %s",
+				listeners.Status, formatOpsPurgeAllProcessDefinitionsListenerCounts(*listeners), result.Deletion.HistoryStatus)
+		}
+		log.Error(message)
 		return nil
 	}
 	suffix := ""

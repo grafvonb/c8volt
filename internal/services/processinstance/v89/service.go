@@ -699,7 +699,9 @@ func (s *Service) DeleteProcessInstanceExact(ctx context.Context, key string, op
 				return d.DeleteResponse{MutationSubmitted: submitted}, err
 			}
 		} else {
-			logging.InfoIfVerbose(fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key), s.log, cCfg.Verbose)
+			if cCfg.Verbose {
+				s.infoProcessInstanceDetail(cCfg, fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key))
+			}
 			return d.DeleteResponse{StatusCode: http.StatusConflict}, nil
 		}
 	}
