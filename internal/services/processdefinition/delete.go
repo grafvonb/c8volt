@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 
@@ -782,17 +783,37 @@ func waitForProcessDefinitionDeletePlanUnfinishedInstancesDrained(ctx context.Co
 	return nil
 }
 
+// CountCurrentUnfinishedProcessInstancesForDefinitions checks every approved
+// definition once using the existing version-aware drain counts.
+func CountCurrentUnfinishedProcessInstancesForDefinitions(ctx context.Context, pdApi API, items []d.DeleteProcessDefinitionPlanItem, opts ...services.CallOption) (int64, error) {
+	return unfinishedProcessInstanceCountForCurrentProcessDefinitions(ctx, pdApi, items, opts...)
+}
+
 // unfinishedProcessInstanceCountForCurrentProcessDefinitions sums current unfinished counts for planned process definitions.
 func unfinishedProcessInstanceCountForCurrentProcessDefinitions(ctx context.Context, pdApi API, items []d.DeleteProcessDefinitionPlanItem, opts ...services.CallOption) (int64, error) {
 	var total int64
 	for _, item := range items {
-		unfinished, err := countUnfinishedProcessInstancesForDefinition(ctx, pdApi, item.Key, opts...)
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		pd, err := readProcessDefinitionDeleteStatistics(ctx, pdApi, item.Key, opts...)
 		if err != nil {
 			return 0, err
 		}
+		if pd.Key != item.Key || (item.TenantId != "" && item.TenantId != pd.TenantId) {
+			return 0, fmt.Errorf("%w: process-definition drain returned a different identity", d.ErrMalformedResponse)
+		}
+		current, err := processDefinitionDeletePlanBase(item.Key, pd)
+		if err != nil {
+			return 0, err
+		}
+		unfinished := current.UnfinishedProcessInstanceCount
+		if unfinished < 0 || unfinished > math.MaxInt64-total {
+			return 0, fmt.Errorf("%w: invalid unfinished process-instance count", d.ErrMalformedResponse)
+		}
 		total += unfinished
 	}
-	return total, nil
+	return total, ctx.Err()
 }
 
 // waitForUnfinishedProcessDefinitionInstancesDrained waits until one process definition reports zero unfinished instances.

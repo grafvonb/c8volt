@@ -76,6 +76,11 @@ type CallCfg struct {
 
 	// RequireExplicitProcessInstanceContinuation makes adapters preserve unproven discovery metadata.
 	RequireExplicitProcessInstanceContinuation bool
+
+	// PurgeCancellationRoots constrains cancellation prechecks to approved root identities.
+	PurgeCancellationRoots map[string]d.ProcessInstance
+	// PurgeCancellationListenerTenant binds a scoped job batch to the reviewed tenant.
+	PurgeCancellationListenerTenant *string
 }
 
 func ApplyCallOptions(opts []CallOption) *CallCfg {
@@ -89,4 +94,10 @@ func ApplyCallOptions(opts []CallOption) *CallCfg {
 // WithUserTaskAssignmentOverride explicitly permits replacing an existing task assignee.
 func WithUserTaskAssignmentOverride() CallOption {
 	return func(c *CallCfg) { c.UserTaskAssignmentOverride = true }
+}
+
+// WithPurgeCancellationListenerTenant carries the tenant of the exact approved
+// process scope into listener discovery and execution, including a tenantless scope.
+func WithPurgeCancellationListenerTenant(tenant string) CallOption {
+	return func(c *CallCfg) { c.PurgeCancellationListenerTenant = new(tenant) }
 }

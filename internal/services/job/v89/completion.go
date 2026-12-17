@@ -52,5 +52,10 @@ func (s *Service) ExecuteJobCompletionBatch(ctx context.Context, batch d.Prepare
 	if batch.SetBusinessID != nil {
 		return d.CompletionBatchReport{}, fmt.Errorf("%w: business-ID assignment requires Camunda 8.10", d.ErrUnsupported)
 	}
-	return completion.Execute(ctx, batch, common.EffectiveTenant(s.cfg), s.cfg.App.Backoff, completion.ExecutionPorts{Get: s.GetJob, Submit: s.submitBulkCompletion}, wantedWorkers, opts...)
+	tenant := common.EffectiveTenant(s.cfg)
+	if batch.ScopeEvidence.IsCancellationListenerSubset() {
+		selection := batch.Selection
+		tenant = completion.PurgeCancellationListenerSearchTenant(tenant, selection.ProcessScope, selection.Filter.Kind, selection.Filter.ListenerEventType, services.ApplyCallOptions(opts))
+	}
+	return completion.Execute(ctx, batch, tenant, s.cfg.App.Backoff, completion.ExecutionPorts{Get: s.GetJob, Submit: s.submitBulkCompletion}, wantedWorkers, opts...)
 }

@@ -513,13 +513,21 @@ func endDateExistsFilter(filter d.ProcessInstanceFilter) *bool {
 func (s *Service) CancelProcessInstance(ctx context.Context, key string, opts ...services.CallOption) (d.CancelResponse, []d.ProcessInstance, error) {
 	cCfg := services.ApplyCallOptions(opts)
 	var pis []d.ProcessInstance
-	if !cCfg.NoStateCheck {
+	approvedRoot, rootApproved := cCfg.PurgeCancellationRoots[key]
+	if cCfg.PurgeCancellationRoots != nil && (!rootApproved || approvedRoot.ParentKey != "") {
+		return d.CancelResponse{}, nil, fmt.Errorf("%w: process instance is outside approved purge roots", d.ErrPrecondition)
+	}
+	if !cCfg.NoStateCheck || rootApproved {
 		s.log.Debug(fmt.Sprintf("pi %s cancel precheck; loading state and parent", key))
 		st, pi, err := s.GetProcessInstanceStateByKey(ctx, key, opts...)
 		if err != nil {
 			if errors.Is(err, d.ErrNotFound) {
 				st = d.StateAbsent
 			} else {
+				return d.CancelResponse{}, nil, err
+			}
+		} else if rootApproved {
+			if err := common.ValidatePurgeProcessInstanceObservation(approvedRoot, pi); err != nil {
 				return d.CancelResponse{}, nil, err
 			}
 		}

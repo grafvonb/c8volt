@@ -2272,3 +2272,43 @@ func TestPurgeSkipListenersFrozenUnfinishedDiscovery(t *testing.T) {
 		})
 	}
 }
+
+// TestPurgeSkipListenersDefinitionDrainReadsAllSelectedCounts checks a single
+// pass uses current version-aware counts and preserves read failures.
+func TestPurgeSkipListenersDefinitionDrainReadsAllSelectedCounts(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []bool{false, true} {
+		var calls []string
+		items := []d.DeleteProcessDefinitionPlanItem{
+			{Key: "20", TenantId: "tenant", UnfinishedProcessInstanceCount: 90},
+			{Key: "21", TenantId: "tenant"},
+			{Key: "22", TenantId: "tenant"},
+		}
+		api := unfinishedDefinitionAPI{
+			get: func(_ context.Context, key string, opts ...services.CallOption) (d.ProcessDefinition, error) {
+				calls = append(calls, key)
+				require.True(t, services.ApplyCallOptions(opts).WithStat)
+				stats := &d.ProcessDefinitionStatistics{Active: 2}
+				if key == "21" {
+					stats = &d.ProcessDefinitionStatistics{Active: 1, Suspended: 2, SuspendedCountSupported: true, Unfinished: new(int64(3))}
+				}
+				if key == "22" {
+					if failed {
+						return d.ProcessDefinition{}, d.ErrForbidden
+					}
+					stats = &d.ProcessDefinitionStatistics{}
+				}
+				return d.ProcessDefinition{Key: key, TenantId: "tenant", Statistics: stats}, nil
+			},
+		}
+		total, err := CountCurrentUnfinishedProcessInstancesForDefinitions(t.Context(), api, items)
+		require.Equal(t, []string{"20", "21", "22"}, calls)
+		if failed {
+			require.ErrorIs(t, err, d.ErrForbidden)
+			require.Zero(t, total)
+		} else {
+			require.NoError(t, err)
+			require.EqualValues(t, 5, total)
+		}
+	}
+}

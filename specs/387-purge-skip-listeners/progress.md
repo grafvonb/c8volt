@@ -67,3 +67,34 @@ Started: 2026-12-17 10:47:55
 - A complete round can have pending jobs and an empty execution subset. Retain the full observations and fail the round on conflicting duplicate facts or unknown listener states.
 - Focused job tests and race-enabled job service, domain, common and facade tests passed. Isolated 8.9 and 8.10 fixtures verified scoped requests, exact rechecks and empty completion variables. Real engine behavior remains unverified.
 ---
+
+---
+## Iteration 3 - 2026-12-17 11:21
+**Work Unit**: User Story 1, T003 completed for the cancellation coordinator and definition drain check
+**Tasks Completed**:
+- [x] T003: Coordinate approved root cancellation, scoped listener handling and the ordered checks before deletion.
+**Tasks Remaining in Work Unit**: 1 (T004)
+**Commit**: This work-unit commit
+**Files Changed**:
+- internal/services/calloption.go
+- internal/services/common/purge_process_instance.go
+- internal/services/job/completion/listeners.go
+- internal/services/job/process_scope.go
+- internal/services/job/scoped_search_test.go
+- internal/services/job/v810/completion.go
+- internal/services/job/v810/service.go
+- internal/services/job/v89/completion.go
+- internal/services/job/v89/service.go
+- internal/services/ops/all_process_definitions_purge_listeners.go
+- internal/services/ops/all_process_definitions_purge_listeners_test.go
+- internal/services/processdefinition/delete.go
+- internal/services/processdefinition/delete_test.go
+- internal/services/processinstance/v810/service.go
+- internal/services/processinstance/v89/service.go
+- specs/387-purge-skip-listeners/progress.md
+- specs/387-purge-skip-listeners/ralph-memory.md
+- specs/387-purge-skip-listeners/tasks.md
+**Learnings**:
+- Both wait choices use the same pre-deletion checks. The scripted rounds covered delayed and stale jobs, a worker race, fail-fast, deadline expiry and a positive definition count after the approved family stopped.
+- Focused and race-enabled tests passed using isolated ports and test-owned HTTP servers. Both version adapters verified frozen root identity and the approved listener tenant. Real engine behavior remains unverified.
+---

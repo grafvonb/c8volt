@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPurgeSkipListenersScopedRound verifies native discovery, local filtering, and exact
+// TestPurgeSkipListenersScopedRound verifies native discovery, approved tenant selection and exact
 // payload-free completion through both supported adapters on test-owned HTTP endpoints.
 func TestPurgeSkipListenersScopedRound(t *testing.T) {
 	const root = "9007199254740992"
@@ -33,7 +33,7 @@ func TestPurgeSkipListenersScopedRound(t *testing.T) {
 	const stale = "9007199254741000"
 	const target = "9007199254741001"
 	for _, version := range []toolx.CamundaVersion{toolx.V89, toolx.V810} {
-		for _, mode := range []string{"single owner", "multiple owners", "repeated cursor"} {
+		for _, mode := range []string{"single owner", "multiple owners", "repeated cursor", "approved tenant"} {
 			t.Run(string(version)+"/"+mode, func(t *testing.T) {
 				owners := []string{root}
 				targetOwner := root
@@ -43,11 +43,17 @@ func TestPurgeSkipListenersScopedRound(t *testing.T) {
 					targetOwner = child
 					ownerFilter = map[string]any{"$in": []any{root, child}}
 				}
+				tenant := "tenant"
+				var opts []services.CallOption
+				if mode == "approved tenant" {
+					tenant = "reviewed"
+					opts = append(opts, services.WithPurgeCancellationListenerTenant(tenant))
+				}
 				row := func(key, owner, tenant, kind, event, state string) string {
 					return fmt.Sprintf(`{"jobKey":%q,"processInstanceKey":%q,"tenantId":%q,"kind":%q,"listenerEventType":%q,"state":%q}`,
 						key, owner, tenant, kind, event, state)
 				}
-				targetRow := row(target, targetOwner, "tenant", "TASK_LISTENER", "CANCELING", "CREATED")
+				targetRow := row(target, targetOwner, tenant, "TASK_LISTENER", "CANCELING", "CREATED")
 				var calls atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					call := calls.Add(1)
@@ -65,15 +71,15 @@ func TestPurgeSkipListenersScopedRound(t *testing.T) {
 							fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, targetRow)
 							return
 						}
-						assert.Equal(t, map[string]any{"processInstanceKey": ownerFilter, "tenantId": "tenant",
+						assert.Equal(t, map[string]any{"processInstanceKey": ownerFilter, "tenantId": tenant,
 							"kind": "TASK_LISTENER", "listenerEventType": "CANCELING"}, body.Filter)
 						if call == 1 {
 							assert.Empty(t, body.Page.After)
 							// This raw page has no matching rows but still requires continuation.
 							fmt.Fprintf(w, `{"items":[%s,%s,%s],"page":{"totalItems":6,"endCursor":"next"}}`,
-								row("4", root, "tenant", "TASK_LISTENER", "COMPLETING", "UNKNOWN"),
+								row("4", root, tenant, "TASK_LISTENER", "COMPLETING", "UNKNOWN"),
 								row("5", root, "foreign", "TASK_LISTENER", "CANCELING", "CREATED"),
-								row("6", root, "tenant", "BPMN_ELEMENT", "CANCELING", "CREATED"))
+								row("6", root, tenant, "BPMN_ELEMENT", "CANCELING", "CREATED"))
 							return
 						}
 						assert.Equal(t, "next", body.Page.After)
@@ -82,8 +88,8 @@ func TestPurgeSkipListenersScopedRound(t *testing.T) {
 							cursor = `,"endCursor":"next"`
 						}
 						fmt.Fprintf(w, `{"items":[%s,%s,%s],"page":{"totalItems":6%s}}`,
-							row("0"+stale, root, "tenant", "TASK_LISTENER", "CANCELING", "CREATED"),
-							row(stale, root, "tenant", "TASK_LISTENER", "CANCELING", "CREATED"), targetRow, cursor)
+							row("0"+stale, root, tenant, "TASK_LISTENER", "CANCELING", "CREATED"),
+							row(stale, root, tenant, "TASK_LISTENER", "CANCELING", "CREATED"), targetRow, cursor)
 					case 4:
 						assert.Equal(t, "POST /jobs/"+target+"/completion", r.Method+" "+r.URL.Path)
 						var payload map[string]any
@@ -108,11 +114,11 @@ func TestPurgeSkipListenersScopedRound(t *testing.T) {
 					Mode: d.CompletionSelectionSearch, InputForm: d.CompletionInputFilters, BatchSize: 3,
 					ProcessScope: &d.ProcessScopeRequest{Keys: owners},
 					Filter:       d.CompletionFilter{Kind: "TASK_LISTENER", ListenerEventType: "CANCELING"},
-				}})
+				}}, opts...)
 				require.EqualValues(t, 2, calls.Load())
 				if mode == "repeated cursor" {
 					require.ErrorIs(t, err, d.ErrMalformedResponse)
-					_, subset, narrowErr := completion.NarrowCancellationListenerBatch(batch, owners, "tenant", nil)
+					_, subset, narrowErr := completion.NarrowCancellationListenerBatch(batch, owners, tenant, nil)
 					require.ErrorIs(t, narrowErr, d.ErrValidation)
 					_, executeErr := api.ExecuteJobCompletionBatch(t.Context(), subset, 1)
 					require.ErrorIs(t, executeErr, d.ErrValidation)
@@ -120,10 +126,10 @@ func TestPurgeSkipListenersScopedRound(t *testing.T) {
 					return
 				}
 				require.NoError(t, err)
-				pending, subset, err := completion.NarrowCancellationListenerBatch(batch, owners, "tenant", func(key string) bool { return key == stale })
+				pending, subset, err := completion.NarrowCancellationListenerBatch(batch, owners, tenant, func(key string) bool { return key == stale })
 				require.NoError(t, err)
 				require.Equal(t, []string{stale, target}, toolx.MapSlice(pending, func(c d.CompletionCandidate) string { return c.Key }))
-				report, err := api.ExecuteJobCompletionBatch(t.Context(), subset, 1)
+				report, err := api.ExecuteJobCompletionBatch(t.Context(), subset, 1, opts...)
 				require.NoError(t, err)
 				require.Len(t, report.Outcomes, 1)
 				require.Equal(t, target, report.Outcomes[0].Candidate.Key)

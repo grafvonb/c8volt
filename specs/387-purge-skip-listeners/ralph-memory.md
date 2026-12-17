@@ -10,13 +10,15 @@ Started: 2026-12-17T09:47:55Z
 - The public `ApprovedPlan` wraps a detached domain snapshot. `Scope()` returns a copy. Approval binds the original selector, tenant, version, discovery controls, force, bypass and wait choice. A verified empty attachment is valid across the two-call flow. Listener result and report projections are independent.
 - `completion.NarrowCancellationListenerBatch` validates the full uncapped search against the canonical approved owner set and effective tenant. It returns every pending observation, including handled keys, and a detached execution subset in discovery order. Use the original batch for historical observations and the subset only for execution. The handled predicate receives canonical job keys.
 - Derived listener proof requires a payload-free execution and matching owner, tenant, kind and event on recheck and reconciliation. The shared preparer records conflicting duplicate owner or state observations in scoped proof so purge rejects an ambiguous round.
+- `coordinatePurgeCancellationListeners` retains root reports and listener evidence on error. When all ordered checks pass, it returns detached, parent-first families with refreshed states. Only proven not-found instance reads produce `StateAbsent`.
+- Both supported root adapters verify the frozen root identity before cancellation. The scoped job search uses the approved tenant for an explicit foreign-tenant definition, and each candidate must match its approved owner tenant even when the search has no tenant filter.
 
 ## Decisions
 
 - T001 authorizes read-only preview and the verified empty no-op. Replace the nonempty execution guard only when T004 connects safe execution. Use the approved definition items and families without expanding the scope again.
 - Attach the existing technical-key lookup semantics to explicit definitions. When a verified definition belongs to a different tenant, exact impact reads avoid a false zero from the configured search filter. Preserve observed definition and family tenant evidence in later stages.
 - Validate scope and stage controls before using approved keys. Keep the definition limit separate from family membership and future job searches.
-- T003 should pass its existing job-key index to the narrowing helper through the handled predicate. A pending observation on an already handled key blocks the clean-round check. An accepted submission needs a matching completed observation from the full batch or a bounded exact-key read.
+- A pending observation on an already handled key blocks the clean-round check. The coordinator uses full-batch observations and one bounded exact read per outstanding accepted key per round. Missing exact reads can recover within the original deadline. Derived execution batches never resubmit a handled key.
 
 ## Gotchas
 
@@ -27,6 +29,7 @@ Started: 2026-12-17T09:47:55Z
 
 - Use the feature quickstart's isolated environment. The T001 race check covered `go test -race -count=1 ./internal/domain ./c8volt/ops ./internal/services/ops/... ./internal/services/processdefinition/... ./internal/services/processinstance/...` and the existing all-process-definitions command regressions.
 - T002 passed the quickstart's focused job tests and `go test -race -count=1 ./internal/domain ./internal/services/common ./internal/services/job/... ./c8volt/job`. Test-owned HTTP fixtures check one or many owners, sparse pages, exact rechecks and empty completion variables on both 8.9 and 8.10.
+- T003 passed the focused ops, process-definition and job checks and `go test -race -count=1 ./internal/services/ops/... ./internal/services/processdefinition/... ./internal/services/processinstance/... ./internal/services/job/... ./internal/services/common ./c8volt/ops ./c8volt/job`. Use `testing/synctest` with in-process ports for deterministic expiry and polling tests.
 
 ## Do Not Repeat
 
@@ -35,5 +38,6 @@ Started: 2026-12-17T09:47:55Z
 
 ## Current Handoff
 
-- T003 in User Story 1 is dependency-ready after T001 and T002. Recheck `tasks.md`, then build the cancellation coordinator and one-pass definition drain check.
-- T004 depends on T003 and owns the execution and deletion wiring. CLI and report work follow User Story 1.
+- T004 in User Story 1 is dependency-ready after T003. Recheck `tasks.md`, then wire the approved purge to the coordinator and exact child-first deletion. Replace the nonempty execution guard and preserve partial listener evidence on every exit.
+- Before any root request, check history-deletion capability and the scoped job dependency for a nonempty family. With no families, use `CountCurrentUnfinishedProcessInstancesForDefinitions` without job discovery. Apply the same explicit-definition tenant handling as the preview for required drain reads.
+- On successful cancellation checks, consume the returned families and skip `StateAbsent` while keeping the approved graph order. Use the original caller context and explicit wait policy for deletion. T005 depends on T004.
