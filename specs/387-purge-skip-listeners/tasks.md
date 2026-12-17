@@ -1,0 +1,136 @@
+---
+description: "Implementation tasks for purge cancellation listeners, issue #387"
+---
+
+# Tasks: Skip cancellation listeners during process definition purge
+
+**Input** — [Issue #387](https://github.com/grafvonb/c8volt/issues/387) and the design in `specs/387-purge-skip-listeners/`.
+
+**Prerequisites** — [Spec and clarifications](spec.md), [plan](plan.md), [research](research.md), [data model](data-model.md), [purge contract](contracts/purge.md) and [isolated quickstart](quickstart.md).
+
+**Organization** — All three stories are P1. The first delivers the service workflow, the second makes it available with explicit consent and the third verifies what operators can recover when a run fails partway through.
+
+## Format and path conventions
+
+Each checkbox is one compiling work unit. `[P]` marks independent changes within a phase. Story labels refer to [spec.md](spec.md). Paths start at the repository root. Create named companion files in their existing packages where needed.
+
+For every unit, follow [AGENTS.md](../../AGENTS.md) and the [Ralph rules](../ralph-implementation-rules.md) when applicable. Write the specified isolated assertions first, reproduce the missing behavior, then implement and pass the checks in that unit. Include fixtures, affected callers, implementations and doubles, Go comments and `gofmt -w` on touched Go files. Keep backend work in services and public conversion in the facade. Reuse existing dependencies and generated clients.
+
+**Checks** — Use the [clean environment](quickstart.md#prerequisites-and-isolation). Inspect targets, tags and helpers before running them. Use only mocks, test-owned HTTP servers and isolated subprocesses with terminal fixtures. No live services, integration targets or smoke tests. For each unit, run the matching `run_purge_check go test` command for each named package from [step 1](quickstart.md#1-prove-discovery-approval-and-one-shot-completion), [step 2](quickstart.md#2-verify-orchestration-and-the-public-boundary) or [step 3](quickstart.md#3-exercise-command-and-report-contracts). Name new tests `TestPurgeSkipListeners...` and verify they ran. Run only the checks relevant to the change before broader validation.
+
+## Phase 1: Setup — shared contracts and test isolation
+
+Use the existing Go module, command tree and test infrastructure. Apply the isolation steps above from the first check. The contract changes ship with their first working preview in T001. T002 uses only existing job types and can begin independently.
+
+## Phase 2: Foundational — prove scope before mutation
+
+**Goal** — Establish what the operator approved and what a single job search can authorize. Complete both units before US1.
+
+- [ ] T001 [P] Deliver the opt-in preview and its opaque approval through `internal/services/ops/all_process_definitions_purge.go` and `c8volt/ops/convert.go`. Start with the controls, copy and discovery tests below. Extend `internal/domain/ops_all_process_definitions_purge.go` and `c8volt/ops/model.go` with typed listener, outcome, history and approval fields. Keep the `c8volt/ops/client.go` signature and converted partial results alongside `ferrors.FromDomain`. Validate effective controls and reject state-check bypass and mismatched approval intent. Reject opt-in mutations until T004 connects safe execution. Never route them through ordinary force deletion.
+  Apply [data-model.md · `AllProcessDefinitionsPurgeRequest.SkipListeners`, `AllProcessDefinitionsPurgeRequest.Force`, `AllProcessDefinitionsPurgeRequest.DryRun`, `AllProcessDefinitionsPurgeRequest.NoWait`, `AllProcessDefinitionsPurgeResult.ApprovedPlan`, `AllProcessDefinitionsPurgeRequest.ApprovedPlan`](data-model.md#1-request-and-approval), [data-model.md · `AllProcessDefinitionsPurgeReport.SkipListeners`, `AllProcessDefinitionsPurgeReport.Force`, `AllProcessDefinitionsPurgeReport.DryRun`, `AllProcessDefinitionsPurgeReport.NoWait`, `AllProcessDefinitionsPurgeResult.Listeners`, `AllProcessDefinitionsPurgeReport.Listeners`, `AllProcessDefinitionsPurgeDeletionResult.HistoryStarted`, `AllProcessDefinitionsPurgeDeletionResult.HistoryStatus`](data-model.md#1-request-and-approval) and the [wire contract](contracts/purge.md#json-and-audit-reports).
+
+  **Freeze the reviewed scope** — Implement planning and approval validation in `internal/services/ops/all_process_definitions_purge_plan.go`. Use the validated page visitor from `internal/services/processdefinition/search.go` and the existing direct lookup. Factor `internal/services/processdefinition/delete.go` and `internal/services/processinstance/dryrun.go` to capture families during the existing force preview. Reuse the traversal in `internal/services/processinstance/selected_cancel.go` and `ValidateProcessInstanceDeletionFamilies`. Bind the snapshot to effective tenant, version, selection and intent. Return distinct impact counts and a structured preview notice. Preserve verified empty approval through the two-call path and reject the legacy keys-only handoff for this mode.
+  Apply [data-model.md · `AllProcessDefinitionsPurgeRequest.Selection`, `AllProcessDefinitionsPurgeRequest.Limit`, `AllProcessDefinitionsPurgeRequest.BatchSize`, `ProcessDefinitionDiscoveryResult.DiscoveryScopeStatus`, `ProcessDefinitionDiscoveryResult.CandidateProcessDefinitionKeys`, `AllProcessDefinitionsPurgeDeletePlan.Items`, `AllProcessDefinitionsPurgeDeletePlan.TenantEvidence`](data-model.md#frozen-plan) and [data-model.md · `ProcessInstanceMutationFamily.RootKey`, `ProcessInstanceMutationFamily.Keys`, `ProcessInstanceMutationFamily.Items`, `ProcessInstance.Key`, `ProcessInstance.ParentKey`, `ProcessInstance.ProcessDefinitionKey`, `ProcessInstance.TenantId`](data-model.md#frozen-plan).
+
+  **Test and check** — Extend `c8volt/ops/client_test.go`, `c8volt/ops/convert_test.go` and `internal/services/ops/all_process_definitions_purge_test.go`. Mutate nested source and returned slices independently, round-trip JSON, check omitted fields on old requests and retain evidence on a classified failure. Cover conflicting request and call options, missing force, dry-run, invalid approval and zero mutations for rejected requests.
+
+  **Discovery tests** — Use `internal/services/processinstance/dryrun_test.go`, `internal/services/processdefinition/delete_test.go` and `internal/services/ops/all_process_definitions_purge_plan_test.go`. Cover explicit keys, latest, filters, progress, raw page order, duplicates, sparse pages, an intentional limit of one, nonadvancing cursors, contradictory totals and failed pages. Exercise shared roots across definitions, missing ancestors or descendants, uncovered seeds, cycles, conflicting parents or tenants, changed selection, edited or missing evidence and a positive count without usable membership. Assert one planning pass, no job or mutation calls and no approval from incomplete discovery. Check `./c8volt/ops`, `./internal/services/processinstance/...`, `./internal/services/processdefinition/...` and `./internal/services/ops/...`.
+
+- [ ] T002 [P] Add a scoped listener batch helper in `internal/services/job/completion/listeners.go`. Reuse `internal/services/job/completion/prepare.go`, `internal/services/job/completion/execution_plan.go` and `internal/domain/job_completion_scope.go`. Validate the complete source against the approved owners before any empty return. Keep full pending observations separate from the executable subset, rebuild immutable proof and return the subset for `internal/services/job/completion/execute.go`. Keep this helper read-only. Preserve general job selection and reconciliation behavior.
+  Apply [data-model.md · `PreparedCompletionBatch.Status`, `PreparedCompletionBatch.CompletionReason`, `PreparedCompletionBatch.Limited`, `PreparedCompletionBatch.DiscoveryTenant`, `PreparedCompletionBatch.Selection`, `PreparedCompletionBatch.ScopeEvidence`, `PreparedCompletionBatch.Candidates`, `PreparedCompletionBatch.TenantIDs`](data-model.md#2-cancellation-and-discovery-rounds) and [data-model.md · `CompletionCandidate.Key`, `CompletionCandidate.ProcessInstanceKey`, `CompletionCandidate.TenantId`, `CompletionCandidate.Kind`, `CompletionCandidate.ListenerEventType`, `CompletionCandidate.State`, `CompletionSubmission.Status`, `CompletionObservation.Status`](data-model.md#listener-lifecycle).
+
+  **Test and check** — In `internal/services/job/completion/listeners_test.go` and `internal/services/job/scoped_search_test.go` use the real preparer and fake ports for one and many owners on 8.9 and 8.10. Reject incomplete, limited, edited, wrong-tenant or wrong-scope batches, even when narrowing would yield nothing. Exercise sparse and repeated pages, large equivalent decimal keys, stale plus new targets, duplicate rows, historical states and changed ownership. Mix `CANCELING` task listeners with other `TASK_LISTENER` events, ordinary jobs and unknown states. Exercise the returned subset with the normal executor. Assert detached proof, ordering, exact rechecks, no payload assignment and zero submissions from an invalid round. Check `./internal/services/job/...`.
+
+**Checkpoint** — A frozen family can be reviewed without execution. A fresh scoped search can produce an executable subset without losing evidence of pending jobs.
+
+## Phase 3: User Story 1 — Unblock cancellation within the approved scope (P1, service MVP)
+
+**Goal** — Start the cascade, handle listeners while it is pending and delete only approved history and selected definitions.
+
+**Independent test** — Replay the [scripted family](quickstart.md#2-verify-orchestration-and-the-public-boundary) through the ops facade. Cancel root `101` once, find nothing twice, then handle `701` on child `102` and `702` on the root. Include a stale hit, an unrelated family and an early zero count for definition `20`. Before child-first history deletion, verify the entire approved family has stopped, a subsequent exhaustive search finds no pending cancellation listeners, all outcomes are resolved and the selected definitions have drained. Delete only definition `20`.
+
+- [ ] T003 [US1] Build the cancellation coordinator in `internal/services/ops/all_process_definitions_purge_listeners.go`. Expose a single pass over `unfinishedProcessInstanceCountForCurrentProcessDefinitions` in `internal/services/processdefinition/delete.go`. At root submission, start one context bounded by `poller.DefaultCompletionTimeout` (ten minutes) or the earlier caller deadline. Pace rounds with `poller.WaitForCompletion` and leave progress display to the command. Apply [stage options](plan.md#stage-controls) last on copies. Call `CancelProcessInstances` once for the roots with implicit no-wait and no parent escalation. Verify all root results, then read member states with bounded workers. Use `PrepareJobCompletionBatch`, the T002 helper and `ExecuteJobCompletionBatch` with normal reconciliation even under explicit no-wait. Recheck each target before submission. Index outcomes by canonical job key to prevent resubmission across rounds. Merge partial outcomes before errors, reobserve outstanding keys and release old round data. Repeat until the [ordered checks](contracts/purge.md#before-deletion) pass, including a fresh search after the family stops. Recheck context before returning permission to delete.
+  Build requests and observations per [data-model.md · `ProcessInstance.State`, `CompletionSelection.Mode`, `CompletionSelection.InputForm`, `CompletionSelection.ProcessScope`, `ProcessScopeRequest.Keys`, `ProcessScopeRequest.Search`, `CompletionSelection.Limit`, `CompletionFilter.Kind`, `CompletionFilter.ListenerEventType`, `CompletionFilter.State`, `CompletionRequest.Variables`, `CompletionRequest.SetBusinessID`](data-model.md#2-cancellation-and-discovery-rounds). Derive the audit evidence per [data-model.md · `PurgeListenerReport.Status`, `PurgeListenerReport.Blocker`, `PurgeListenerReport.RootCount`, `PurgeListenerReport.InstanceCount`, `PurgeListenerReport.Rounds`, `PurgeListenerReport.AttemptedCount`, `PurgeListenerReport.AcceptedCount`, `PurgeListenerReport.ObservedCompletedCount`](data-model.md#audit-fields) and [data-model.md · `PurgeListenerReport.Items`, `PurgeListenerOutcome.JobKey`, `PurgeListenerOutcome.ProcessInstanceKey`, `PurgeListenerOutcome.Submission`, `PurgeListenerOutcome.Observation`, `PurgeListenerOutcome.Reason`](data-model.md#audit-fields).
+
+  **Test and check** — Add `internal/services/ops/all_process_definitions_purge_listeners_test.go` with scripted rounds, controlled expiry and a concurrency-safe call log. Extend `internal/services/processdefinition/delete_test.go` for all selected counts. Run the story fixture up to the point where deletion becomes safe. Test a late post-terminal job, stale pending hits with no new work, worker wins, a conflict or lost response with and without proof, a missing accepted job, changed identities, failed pages and denials. Exercise terminal prechecks, missing or rejected roots, genuine absence versus unreadable state, suspended members, new out-of-scope instances blocking drain, count failure, fail-fast, interruption and expiry at each check. Assert unchanged deadline, bounded workers, no busy loop, no replay and no permission to delete on any unresolved result. Check `./internal/services/ops/...` and `./internal/services/processdefinition/...`.
+
+- [ ] T004 [US1] Execute the approved purge in `internal/services/ops/all_process_definitions_purge.go` using T001 and T003. Verify supported version and resource capability before mutation. Require the scoped job API only for a nonempty cancellation. Consume the approved snapshot or plan once for direct execution. Return the existing no-op for no definitions. With no families, verify drain without any job call. Check the caller context before switching from the bounded cancellation phase to deletion.
+
+  **Delete from the frozen plan** — Refresh only state on a detached copy of the approved graph. Factor the exact history path in `internal/services/processinstance/selected_delete.go` around `ExecuteProcessInstanceFrozenDeletion`. Accept refreshed approved families and proven absences through an opt-in internal entry point. Preserve graph order across skipped nodes, validate the entire graph, disable forced conflict cancellation and retain the actual dispatch evidence from each started family even on failed responses. Keep existing callers unchanged. Follow [execution transitions](data-model.md#3-execution-transitions). After successful history cleanup call `DeleteProcessDefinitionResources` on the approved items. Use the original caller context and explicit wait policy for both deletions. Project actual started operations and partial results through `finishAllProcessDefinitionsPurgeResult` and the facade on every exit.
+  Map history dispatch per [data-model.md · `AllProcessDefinitionsPurgeDeletionResult.HistoryStarted`, `AllProcessDefinitionsPurgeDeletionResult.HistoryStatus`](data-model.md#audit-fields). Apply [data-model.md · `AllProcessDefinitionsPurgeDeletionResult.SubmittedProcessDefinitionKeys`, `AllProcessDefinitionsPurgeDeletionResult.Items`, `AllProcessDefinitionsPurgeDeletionResult.Submitted`, `AllProcessDefinitionsPurgeDeletionResult.Confirmed`, `AllProcessDefinitionsPurgeDeletionResult.Status`, `AllProcessDefinitionsPurgeDeletionResult.NoWait`](data-model.md#audit-fields) and [failure and completion](contracts/purge.md#failure-and-completion).
+
+  **Test and check** — Extend `internal/services/processinstance/selected_delete_test.go` with absent leaves, internal nodes and roots, all absent, malformed or nonterminal input, independent families, cancellation mid-family and a 409 conflict. Assert child-first exact calls, no rediscovery or recancellation, no ancestor after a failed child, correct started versus untouched work and unchanged ordinary frozen deletion.
+
+  **Workflow tests** — Extend `internal/services/ops/all_process_definitions_purge_test.go` and `c8volt/ops/client_test.go`. Run the full independent test through the facade. Compare automatic and approved calls, including a verified empty attachment, newly active instances after a preview with no families, missing dependencies and no opt-in. Assert no replanning, no deletion on failed prerequisites, no definition request after history failure, correct partial keys under fail-fast, confirmation failure after acceptance and no claims for empty worker slots. Pair explicit and implicit wait traces and verify progress order, error classification and detached report parity. Check `./internal/services/processinstance/...`, `./internal/services/ops/...`, `./c8volt/ops` and the `./internal/services/resource/...` deletion tests.
+
+**Checkpoint** — The full workflow is available through the existing facade. T001–T004 are internal or additive library changes. CLI help and README updates accompany flag registration in T005.
+
+## Phase 4: User Story 2 — Review and authorize the bypass (P1)
+
+**Goal** — Explain the impact before consent and keep the bypass local to process definition purge.
+
+**Independent test** — Run the same fixture through both aliases, preview, a real terminal answering yes, no and EOF, and unattended execution. Compare the reviewed family, prompts and call log. Preview and refusal must perform zero mutations. Only a valid opt-in can submit a listener completion.
+
+- [ ] T005 [US2] Deliver the reviewed command, reports and documentation in one change. Register the local `--skip-listeners` flag for `all-process-definitions`, `all-pds` and `apd`. Validate the `--force` dependency even for `--dry-run` in `cmd/ops_purge_all_processdefinitions.go` using `missingDependentFlagsf` before client creation. In `cmd/ops_purge_all_processdefinitions_listeners.go`, compose the warning and carry approval across the existing confirmation. Preserve the authoritative empty plan, automatic approval, automation, refusal and EOF behavior. Prepare the matching human view in `cmd/cmd_views_ops_purge_all_processdefinitions.go`.
+
+  **Render and document** — Project the same approved impact, notice and outcome evidence into `cmd/ops_report_purge_all_processdefinitions.go`, including the listener section before deletion. Use the [human contract](contracts/purge.md#human-output) and [JSON and Markdown contract](contracts/purge.md#json-and-audit-reports). Keep view formatting independent of I/O and registration. Never issue reads while rendering. Wire the views into the existing success and failure paths. Use the configured logger for compact errors and `renderHumanLine` for INFO. Keep prompts plain on `cmd.ErrOrStderr()` and preserve aggregate activity in `cmd/ops_purge_all_processdefinitions_progress.go`. Update command metadata, help, [scoped example](contracts/purge.md#command-and-consent), `README.md` and `docs/ops/purge-all-process-definitions.md` together. Explain job eligibility, handler loss, delayed visibility, the three checks and explicit deletion waits.
+
+  **Test and check** — Add typed fixtures in `cmd/ops_report_purge_all_processdefinitions_test.go` for preview with future jobs, refusal, empty, worker race, blocked after partial work, confirmed and submitted deletion. Compare wording, counts, ordered rows, bounded blocker, history status, explicit wait choice, schema version and omission on disabled runs.
+
+  **Command tests** — Extend `cmd/ops_purge_all_processdefinitions_test.go`, `cmd/ops_purge_all_processdefinitions_unfinished_test.go` and `cmd/command_contract_test.go`. Reset Cobra state and run serially. Use the terminal and logger helpers from [quickstart step 3](quickstart.md#3-exercise-command-and-report-contracts). Cover aliases, help, invalid combinations before requests, explicit false, ordinary force, other commands, direct keys, sparse and empty discovery, no families and all confirmation modes. Verify exact plain prompts on configured and inherited stderr with real terminal stdin and redirected stdout, default answers, no prompt on empty or preview, no repeat confirmation, no keys-only capability and request counts. Assert exact empty-result text, omission rules and zero mutations for no work, refusals and previews.
+
+  **Output and docs checks** — Exercise preview, success and blocked runs through command execution. Assert empty human stdout, INFO summaries and verbose detail with configured and inherited destinations, plain and structured logs, WARN and quiet suppression, activity isolation and one JSON envelope followed by EOF even under quiet. Verify a classified error and an accurate report on the first failure after a successful listener. Check `./cmd`, then run `run_purge_check make docs-content`. Review generated `docs/cli/c8volt_ops_purge_all-process-definitions.md` and `docs/index.md` against the sources.
+
+**Checkpoint** — The documented command runs with the operator's reviewed scope. Unattended confirmation alone grants no permission to bypass handlers.
+
+## Phase 5: User Story 3 — Protect history and account for partial work (P1)
+
+**Goal** — Give operators a reliable account of attempted work, observed completions and the point where cleanup stopped.
+
+**Independent test** — After one accepted completion, inject an unresolved second job, a failed final page or a drain timeout. Compare actual calls with the human diagnostic, JSON envelope, Markdown and JSON files. Repeat with a protected report path. Require the original failure exit, evidence of earlier work and zero deletion requests.
+
+- [ ] T006 [US3] Preserve the partial result when a purge or its audit write fails in `cmd/ops_purge_all_processdefinitions.go` and `cmd/cmd_views_ops_purge_all_processdefinitions.go`. Trace the classified service error through `c8volt/ops/client.go` to the existing failure renderer and `exitAfterRenderedResult`. Group repeated failures into one bounded configured ERROR with stage, counts, reason and deletion progress. Preserve machine evidence and exit overrides. Handle a secondary write failure without masking the primary cause, claiming a file was written or emitting a second envelope. Keep format inference, creation permissions and overwrite policy in `cmd/ops_report_purge_all_processdefinitions.go` and the existing file helpers. Review each changed print and error-string conversion at these boundaries.
+
+  **Record the requests** — Reuse the nested fake server in `cmd/ops_purge_all_processdefinitions_unfinished_test.go` with a concurrency-safe request trace in `cmd/ops_purge_all_processdefinitions_listeners_test.go`. Drive the real CLI subprocess through the [paired scenario](quickstart.md#2-verify-orchestration-and-the-public-boundary) for 8.9 and 8.10. Compare causal order through the first deletion with and without explicit `--no-wait`, allowing worker scheduling differences. Check the returned history batch, 8.9 missing-batch failure, 8.10 deferred history and suspended counts, removal confirmation, explicit submitted-only evidence and the existing 8.8 unsupported exit. Reject unexpected endpoints. Include a blocked trace in both wait modes and an ordinary purge with no job calls. Use the same trace to compare partial results and audit files with actual operations.
+
+  **Test and check** — Exercise `cmd/ops_purge_all_processdefinitions_listeners_test.go` using `TestOpsPurgeAllProcessDefinitionsCommandHelper`, `testx.RunCmdSubprocessSeparate` and the diagnostic assertions from `cmd/update_job_batch_logging_test.go`. Cover the independent test, partial planning, cancellation failure, refusal, interruption after submission, worker win, history conflict, partial definition failure and report failure after success. Match every attempted key, owner, submission and observation in both audit formats against the call log. Verify safe creation, refusal to overwrite on listener work alone and no invented deletion rows.
+
+  **Diagnostics tests** — Inject repeated failures with distinctive method, URL, body, keys and synthetic secrets. Capture both streams and configured destinations. Assert severity, grouping, redaction and no duplicate or raw diagnostic under normal, verbose and quiet modes in both logger formats. Verify DEBUG via flag and configuration separately. Decode one envelope to EOF with unchanged partial results and exit code. Check `./cmd` against the [full output matrix](quickstart.md#3-exercise-command-and-report-contracts). Verify that only deletion confirmation differs between the successful paired traces and that both blocked traces stop before history. Finish this unit with the cross-cutting checks below.
+
+**Checkpoint** — Operators can distinguish a blocked purge, started history cleanup, submitted deletion and confirmed removal even when reporting itself fails.
+
+## Phase 6: Polish and cross-cutting validation
+
+T006 owns these checks. Include the new traces in its focused `./cmd` run, then follow [quickstart step 4](quickstart.md#4-documentation-and-broader-validation). Recheck the target and build tags before `run_purge_check make test PKG=./...`. Shared completion logic, cross-package changes and concurrent cancellation justify the race suite. Run `git diff --check` and record actual coverage and any gaps. These fixtures cannot establish real engine visibility or worker timing.
+
+## Dependencies and execution order
+
+```text
+(T001 + T002) → T003 → T004 → T005 → T006
+ foundation     US1    US1    US2    US3
+```
+
+Both foundation units must pass before T003. US1 supplies execution and evidence, US2 supplies reviewed CLI entry and US3 checks failure handling through that entry. Each story has its own acceptance fixture. Complete only the current Ralph work unit within its permitted phase. The [consolidation review](consolidation-review.md) records the original IDs and reasons for each boundary.
+
+### Parallel examples by story
+
+| Story | Independent work |
+| --- | --- |
+| US1 | T001 exercises family traversal while T002 proves job selection using existing job types. Once both pass, keep T003 and T004 ordered. Within T004, run exact history tests and facade checks in separate processes after wiring. |
+| US2 | Within T005, run terminal consent cases and command metadata checks in separate isolated test processes. Keep shared Cobra state serial inside each process. |
+| US3 | Within T006 run protected-file cases and repeated-error subprocess cases independently with separate temporary directories and log destinations. Keep the failure renderer under one owner. |
+
+## Implementation strategy
+
+**MVP first** — Validate US1 at the facade after T004. The operator-facing feature needs all three P1 stories. Keep the existing command unchanged until the service checks pass.
+
+**Incremental delivery** — Add consent, help, audit views and generated documentation together at the command boundary. Then exercise combined command and file failures. Use the paired trace to catch options lost or inherited across service boundaries.
+
+### Acceptance coverage
+
+| Spec requirements | Success criteria | Implementing units |
+| --- | --- | --- |
+| FR-001, FR-002, FR-003, FR-012 | SC-001, SC-006 | T001, T005 |
+| FR-004, FR-005, FR-006 | SC-002, SC-003 | T001, T002, T003, T004, T006 |
+| FR-007, FR-008, FR-009 | SC-003, SC-004, SC-007 | T002, T003, T004, T006 |
+| FR-010, FR-011 | SC-005, SC-007 | T001, T003, T004, T005, T006 |
