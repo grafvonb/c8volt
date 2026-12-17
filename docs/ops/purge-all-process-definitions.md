@@ -15,6 +15,7 @@ Delete selected process-definition versions and associated history after reviewi
 ```bash
 c8volt ops purge all-process-definitions --bpmn-process-id order --dry-run
 c8volt ops purge all-process-definitions --bpmn-process-id order --force --report-file definitions.md
+c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run
 ```
 
 ## Execution
@@ -24,6 +25,32 @@ Select definition versions by key or filters. `--limit` caps selected definition
 Unfinished instances block deletion. `--force` cancels affected roots, waits for unfinished work to drain, deletes instance history, then deletes definitions. Suspended instances count as unfinished (c8.10+).
 
 By default, confirm definition removal and any returned history-deletion batch. Required drain checks run before deletion. Deferred history deletion without a returned batch cannot be independently confirmed.
+
+## Completing cancellation listeners
+
+Use `--force --skip-listeners` on Camunda 8.9 and 8.10 when pending `CANCELING`
+jobs of kind `TASK_LISTENER` would hold up cancellation. Completing those jobs
+skips their handler logic. A worker can still win the race and run the handler.
+The purge handles jobs only on the approved root instances and their
+descendants, including owners that are still active.
+
+`--dry-run` shows the selected definitions, distinct roots and affected
+instances without submitting any changes. Cancellation can create more
+listener jobs after the preview. Interactive confirmation approves the
+displayed instance scope. `--auto-confirm` and `--automation` retain their usual
+unattended behavior and still require both flags for listener completion.
+
+The purge checks all three conditions before deleting anything.
+
+1. Every approved instance is terminal or confirmed absent.
+2. A fresh, complete scoped listener search finds no pending cancellation
+   listeners, and every targeted job outcome is resolved.
+3. Every selected definition has zero unfinished instances.
+
+The purge deletes approved instance history child first, then deletes the
+selected definitions. Only explicit `--no-wait` skips the usual deletion
+confirmation waits. All three checks still apply. Use `--report-file` for the
+listener outcomes and the separate history and definition deletion evidence.
 
 See the [shared ops controls](/ops/#shared-controls) for discovery, confirmation, tenant scope, and reports.
 

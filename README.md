@@ -173,6 +173,21 @@ These playbooks are a c8volt highlight for special operational cases: incident r
 | Remove definitions and history | `ops purge all-process-definitions` | [Definition purge](docs/ops/purge-all-process-definitions.md) |
 | Verify deployment and runtime | `ops execute smoke-test` | [Smoke test](docs/ops/execute-smoke-test.md) |
 
+On Camunda 8.9 and 8.10, process-definition purge with `--force --skip-listeners`
+can complete pending `CANCELING` jobs of kind `TASK_LISTENER` on approved
+instances while cancellation is underway. This skips their handler logic.
+Preview the affected roots and instances before deciding. Cancellation can
+create listener jobs after the preview.
+
+```bash
+c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run
+```
+
+Before deletion, the approved instances must stop, a fresh complete scoped
+search must find no pending cancellation listeners, and all targeted outcomes
+must be resolved. The selected definitions must also have no unfinished
+instances. Only explicit `--no-wait` skips deletion confirmation.
+
 ## Fast start
 
 Download and unpack the matching archive from [Releases](https://github.com/grafvonb/c8volt/releases). Put `c8volt` on your `PATH` and create `config.yaml` in your working directory:

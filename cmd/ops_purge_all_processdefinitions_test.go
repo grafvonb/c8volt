@@ -158,6 +158,23 @@ func TestOpsPurgeAllProcessDefinitionsHelpDocumentsCommandShape(t *testing.T) {
 	assertCommandHelpOutput(t, []string{"ops", "purge", "all-process-definitions"}, []string{"Unfinished instances block deletion", "--force", "--dry-run", "--report-file"}, nil)
 }
 
+// TestPurgeSkipListenersHelpAndValidation covers aliases and the local force dependency
+// without supplying a usable client configuration.
+func TestPurgeSkipListenersHelpAndValidation(t *testing.T) {
+	for _, alias := range []string{"all-pds", "apd"} {
+		assertCommandHelpOutput(t, []string{"ops", "purge", alias}, []string{
+			"--skip-listeners", "CANCELING", "TASK_LISTENER", "skips their handler logic",
+			"fresh complete listener search", "C89_SimpleUserTask --force --skip-listeners --dry-run",
+		}, nil)
+	}
+	for _, mode := range []string{"--dry-run", "--auto-confirm", "--automation"} {
+		output, err := executeOpsPurgeAllProcessDefinitionsExpectError(t, "--skip-listeners", mode)
+		require.Error(t, err)
+		require.Contains(t, output, "invalid input: missing dependent flags")
+		require.Contains(t, output, "--skip-listeners requires --force")
+	}
+}
+
 // TestOpsPurgeAllProcessDefinitionsRejectsDisplayOnlyPDFlags keeps get-pd display flags out of the purge surface.
 func TestOpsPurgeAllProcessDefinitionsRejectsDisplayOnlyPDFlags(t *testing.T) {
 	tests := []struct {
@@ -1552,6 +1569,7 @@ func resetOpsPurgeAllProcessDefinitionsFlagState() {
 	flagOpsPurgeAllPDLatest = false
 	flagOpsPurgeAllPDBatchSize = consts.MaxPISearchSize
 	flagOpsPurgeAllPDLimit = 0
+	flagOpsPurgeAllPDSkipListeners = false
 	flagOpsPurgeAllPDReportFile = ""
 	flagOpsPurgeAllPDReportFormat = ""
 	flagDryRun = false

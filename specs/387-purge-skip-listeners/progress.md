@@ -127,3 +127,33 @@ Started: 2026-12-17 10:47:55
 - A failed definition confirmation retains its request key and accepted status code. Fail-fast and interruption omit unstarted definition rows.
 - Focused tests and race-enabled domain, facade, ops, process-definition, process-instance, job, common and resource checks passed. The existing all-process-definitions command regressions also passed with the race detector. Real engine job visibility and cascade timing remain unverified.
 ---
+
+## Iteration 1 - 2026-12-17 12:38
+**Work Unit**: User Story 2 — Review and authorize the bypass (T005 completed)
+**Tasks Completed**:
+- [x] T005: Expose the local listener opt-in, preserve approved scope across consent, and deliver command output, audit views and documentation.
+**Tasks Remaining in Work Unit**: 0
+**Commit**: This work-unit commit
+**Files Changed**:
+- README.md
+- cmd/cmd_views_ops_purge_all_processdefinitions.go
+- cmd/command_contract_test.go
+- cmd/delete_processdefinition_unfinished_test.go
+- cmd/ops_purge_all_processdefinitions.go
+- cmd/ops_purge_all_processdefinitions_listeners.go
+- cmd/ops_purge_all_processdefinitions_listeners_test.go
+- cmd/ops_purge_all_processdefinitions_test.go
+- cmd/ops_purge_all_processdefinitions_unfinished_test.go
+- cmd/ops_report_purge_all_processdefinitions.go
+- cmd/ops_report_purge_all_processdefinitions_test.go
+- docs/cli/c8volt_ops_purge_all-process-definitions.md
+- docs/index.md
+- docs/ops/purge-all-process-definitions.md
+- specs/387-purge-skip-listeners/progress.md
+- specs/387-purge-skip-listeners/ralph-memory.md
+- specs/387-purge-skip-listeners/tasks.md
+**Learnings**:
+- Real-terminal fixtures verified that selection without an affected family uses the ordinary definition-only prompt and makes no listener request. Empty selection is prompt-free and reuses the verified empty plan.
+- Traced classified partial failure through facade conversion, configured bounded logging or a single JSON envelope, audit output and the original exit class. Isolated fixtures verified previews, consent and refusal, partial results, and plain and structured logger behavior.
+- Focused command checks with and without race detection, `go vet ./cmd`, `make docs-content`, `git diff --check`, and `make test PKG=./cmd` passed. The initial full command run hit Go's default 10-minute timeout; the Makefile's 20-minute run passed. No live engine checks were run.
+---

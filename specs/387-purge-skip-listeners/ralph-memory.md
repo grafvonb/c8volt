@@ -14,6 +14,8 @@ Started: 2026-12-17T09:47:55Z
 - Both supported root adapters verify the frozen root identity before cancellation. The scoped job search uses the approved tenant for an explicit foreign-tenant definition, and each candidate must match its approved owner tenant even when the search has no tenant filter.
 - `ExecuteProcessInstanceStoppedHistoryDeletion` validates the refreshed graph as a whole and walks it child first. Proven-absent nodes stay in the graph for ordering but produce no exact delete call. Member reports retain started operations, including failures, while `MutationSubmitted` tracks accepted mutations. A terminal root precheck emits a skipped cancellation fact.
 - `DeleteProcessDefinitionResources` leaves unstarted slots unkeyed. Opt-in purge includes only keyed rows and retains request keys and status codes after failed confirmation. Confirmation failures contribute failed rows even after an accepted resource response.
+- In the command's two-call flow, opt-in carries `ApprovedPlan`; the ordinary path still carries discovered keys and scope status. Authoritatively empty discovery skips the prompt and executes without another discovery. Definitions with no affected family use the ordinary confirmation wording and do not search for jobs.
+- Listener summaries and verbose typed outcomes use `renderHumanLine`. Failure rendering preserves one shared JSON envelope or one bounded configured ERROR; Markdown and JSON audit output use the independent report projection.
 
 ## Decisions
 
@@ -33,6 +35,7 @@ Started: 2026-12-17T09:47:55Z
 - T002 passed the quickstart's focused job tests and `go test -race -count=1 ./internal/domain ./internal/services/common ./internal/services/job/... ./c8volt/job`. Test-owned HTTP fixtures check one or many owners, sparse pages, exact rechecks and empty completion variables on both 8.9 and 8.10.
 - T003 passed the focused ops, process-definition and job checks and `go test -race -count=1 ./internal/services/ops/... ./internal/services/processdefinition/... ./internal/services/processinstance/... ./internal/services/job/... ./internal/services/common ./c8volt/ops ./c8volt/job`. Use `testing/synctest` with in-process ports for deterministic expiry and polling tests.
 - `TestPurgeSkipListenersClientWorkflow` drives the public facade and actual 8.9 and 8.10 adapters through a test-owned HTTP transport inside `testing/synctest`. T004 passed focused facade, ops, process-instance, process-definition and resource tests, the race-enabled service and facade suite, and the existing all-process-definitions command regressions.
+- T005 passed the focused `./cmd` race suite, `go vet ./cmd`, `make docs-content`, and `make test PKG=./cmd` in the isolated environment. Use the Makefile's 20-minute timeout for the full command package; Go's 10-minute default expired near the end of the suite.
 
 ## Do Not Repeat
 
@@ -41,6 +44,5 @@ Started: 2026-12-17T09:47:55Z
 
 ## Current Handoff
 
-- T005 in User Story 2 is dependency-ready after T004. Recheck `tasks.md`, then register the local flag, carry the opaque approval through the existing consent path, and deliver the command views, reports and documentation with isolated terminal and logger tests.
-- Pass the same explicit no-wait choice to preview and execution. Render listener status separately from history and definition deletion. The service emits the existing cancel, drain, history and definition stage names and preserves classified errors with partial results.
-- T006 depends on T005.
+- T006 in User Story 3 is dependency-ready after T005. Recheck `tasks.md`, then extend the CLI traces for both supported versions and wait modes, and cover secondary audit-write failure and overwrite protection without losing the primary failure or partial results.
+- `purgeListenerCommandFixture` and the real terminal helper already cover consent and a partial listener failure with typed listener/deletion evidence, separate streams, and configured logging. Extend those fixtures rather than duplicating command plumbing. T006 owns the final cross-package validation.

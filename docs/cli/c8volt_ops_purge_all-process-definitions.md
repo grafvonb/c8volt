@@ -14,7 +14,15 @@ Delete selected process definitions and associated history.
 Select versions by key or the same filters as get process-definition.
 Unfinished instances block deletion. With --force, cancel affected roots, wait
 for unfinished work to drain, then delete instance history and definitions.
-Suspended instances count as unfinished only c8.10+.
+Suspended instances count as unfinished on c8.10+.
+
+With --force, --skip-listeners completes pending CANCELING jobs of kind
+TASK_LISTENER on the approved instances. Completing them skips their handler logic.
+Cancellation can create more listener jobs after the preview. Before deletion,
+the approved family must stop, a fresh complete listener search must find no
+pending jobs, and all targeted outcomes must be resolved. The selected
+definitions must also have no unfinished instances. Only explicit --no-wait
+skips deletion confirmation.
 
 Use --dry-run to review the affected families and --report-file to save an audit
 report. Use --auto-confirm for unattended execution.
@@ -28,6 +36,7 @@ c8volt ops purge all-process-definitions [flags]
 ```
   c8volt ops purge all-process-definitions --bpmn-process-id order --dry-run
   c8volt ops purge all-process-definitions --bpmn-process-id order --force --report-file purge.md
+  c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run
 ```
 
 ### Options
@@ -48,6 +57,7 @@ c8volt ops purge all-process-definitions [flags]
       --pd-version-tag string    process definition version tag to filter candidate discovery
       --report-file string       write an audit report to the given path
       --report-format string     audit report format: markdown, json (default inferred from report-file extension)
+      --skip-listeners           complete CANCELING task listeners in the approved cancellation scope (requires --force)
   -w, --workers int              maximum concurrent workers; omit for an automatic limit
 ```
 
