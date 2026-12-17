@@ -17,11 +17,13 @@ import (
 	"github.com/grafvonb/c8volt/typex"
 )
 
-// purgeAllProcessDefinitionsWithListeners keeps opt-in planning isolated from ordinary force deletion.
+// purgeAllProcessDefinitionsWithListeners previews or consumes one approved
+// scope without falling through to ordinary force deletion.
 func (s *Service) purgeAllProcessDefinitionsWithListeners(ctx context.Context, result d.AllProcessDefinitionsPurgeResult, cfg *services.CallCfg, opts ...services.CallOption) (d.AllProcessDefinitionsPurgeResult, error) {
 	request := result.Request
 	result.Request.ApprovedPlan = nil
 	result.Deletion.Status = d.OpsWorkflowStepStatusSkipped
+	result.Deletion.HistoryStatus = d.OpsWorkflowStepStatusSkipped
 	result.Deletion.NoWait = request.NoWait
 	if err := validatePurgeListenerControls(request, cfg); err != nil {
 		return failPurgeListenerPlan(result, "invalid_controls", err)
@@ -49,9 +51,6 @@ func (s *Service) purgeAllProcessDefinitionsWithListeners(ctx context.Context, r
 		result.DeletePlan.RequiresConfirmation = !request.DryRun && len(scope.DeletePlan.Items) > 0
 		result.Notices = append(result.Notices, scope.Discovery.Notices...)
 	} else {
-		if !request.DryRun {
-			return failPurgeListenerPlan(result, "execution_unavailable", purgeListenerExecutionUnavailable())
-		}
 		var err error
 		scope, err = s.planPurgeListenerScope(ctx, &result, intent, opts...)
 		if err != nil {
@@ -77,16 +76,13 @@ func (s *Service) purgeAllProcessDefinitionsWithListeners(ctx context.Context, r
 	if err := ctx.Err(); err != nil {
 		return failPurgeListenerPlan(result, "planning_interrupted", err)
 	}
-	if !request.DryRun && len(scope.DeletePlan.Items) > 0 {
-		result.Listeners.Status = d.OpsWorkflowStepStatusBlocked
-		result.Listeners.Blocker = "execution_unavailable"
-		return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, purgeListenerExecutionUnavailable())
-	}
 	if request.DryRun {
 		result.ApprovedPlan = d.NewAllProcessDefinitionsPurgeApproval(scope)
 	}
-	result.Deletion.HistoryStatus = d.OpsWorkflowStepStatusSkipped
-	return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomePlanned, nil)
+	if request.DryRun || len(scope.DeletePlan.Items) == 0 {
+		return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomePlanned, nil)
+	}
+	return s.executePurgeListenerScope(ctx, result, scope, opts...)
 }
 
 // validatePurgeListenerControls rejects unsupported controls before making any requests.
@@ -102,11 +98,6 @@ func validatePurgeListenerControls(request d.AllProcessDefinitionsPurgeRequest, 
 		return fmt.Errorf("%w: purge discovery limit cannot be negative", d.ErrValidation)
 	}
 	return nil
-}
-
-// purgeListenerExecutionUnavailable guards mutation until the cancellation coordinator is connected.
-func purgeListenerExecutionUnavailable() error {
-	return fmt.Errorf("%w: cancellation listener purge execution is unavailable", d.ErrUnsupported)
 }
 
 // failPurgeListenerPlan retains observations while withholding approval and mutation claims.

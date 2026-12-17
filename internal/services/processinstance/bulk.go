@@ -109,6 +109,7 @@ func CreateProcessInstances(ctx context.Context, api processInstanceCreator, dat
 	return pics, nil
 }
 
+// CancelProcessInstances schedules root cancellations and reports each observed disposition.
 func CancelProcessInstances(ctx context.Context, api API, log *slog.Logger, keys typex.Keys, wantedWorkers int, affectedCount int, opts ...services.CallOption) ([]d.Reporter, error) {
 	cfg := services.ApplyCallOptions(opts)
 	ukeys := keys.Unique()
@@ -138,12 +139,18 @@ func CancelProcessInstances(ctx context.Context, api API, log *slog.Logger, keys
 		defer progress.Done(work)
 		resp, affected, err := api.CancelProcessInstance(ctx, key, opts...)
 		ok := err == nil && resp.Ok
+		disposition := processInstanceCompletionDisposition(ok, cfg.NoWait)
+		// In the approved purge path, a successful 200 is a terminal
+		// precheck. No cancellation was submitted for this root.
+		if ok && cfg.PurgeCancellationRoots != nil && resp.StatusCode == http.StatusOK {
+			disposition = d.OpsCompletionDispositionSkipped
+		}
 		reportProcessInstanceBulkCompletion(cfg.Progress, d.OpsCompletionProgress{
 			Phase:            "cancel",
 			CoreResource:     "process-instance tree(s)",
 			Total:            lk,
 			Identity:         key,
-			Disposition:      processInstanceCompletionDisposition(ok, cfg.NoWait),
+			Disposition:      disposition,
 			FailureDetail:    processInstanceCompletionFailureDetail(ok, err, resp.Status),
 			AffectedResource: "affected process instances",
 			AffectedCount:    processInstanceMutationAffectedCount(ok, err, lk, affectedCount, len(affected)),

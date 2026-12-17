@@ -28,6 +28,7 @@ type ResourceDeleteAPI interface {
 	Delete(ctx context.Context, key string, opts ...services.CallOption) (d.ResourceDeleteResponse, error)
 }
 
+// ResourceDeleteCapabilityAPI exposes support for full definition history deletion.
 type ResourceDeleteCapabilityAPI interface {
 	SupportsProcessDefinitionHistoryDeletion() bool
 }
@@ -111,6 +112,9 @@ func logProcessDefinitionDeleteResult(log *slog.Logger, pdLabel string, resp d.R
 
 // DeleteProcessDefinitionResource submits a process-definition resource delete from an already-validated plan item.
 func DeleteProcessDefinitionResource(ctx context.Context, api ResourceDeleteAPI, log *slog.Logger, plan d.DeleteProcessDefinitionPlanItem, opts ...services.CallOption) (d.ResourceDeleteResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return d.ResourceDeleteResponse{}, err
+	}
 	cfg := services.ApplyCallOptions(opts)
 	pdLabel := processDefinitionDeleteLogSubject(plan)
 	if !cfg.SuppressWorkflowDetailLogs {
@@ -132,6 +136,7 @@ func DeleteProcessDefinitionResource(ctx context.Context, api ResourceDeleteAPI,
 func DeleteProcessDefinitionResourceAndWait(ctx context.Context, api ResourceDeleteAPI, pdApi API, log *slog.Logger, plan d.DeleteProcessDefinitionPlanItem, opts ...services.CallOption) (d.ResourceDeleteResponse, error) {
 	resp, err := DeleteProcessDefinitionResource(ctx, api, log, plan, opts...)
 	if err != nil {
+		resp.ConfirmationFailed = resp.Ok
 		return resp, err
 	}
 	cfg := services.ApplyCallOptions(opts)
@@ -139,6 +144,7 @@ func DeleteProcessDefinitionResourceAndWait(ctx context.Context, api ResourceDel
 		return resp, nil
 	}
 	if err := waitForProcessDefinitionDeleted(ctx, pdApi, log, plan, opts...); err != nil {
+		resp.ConfirmationFailed = resp.Ok
 		return resp, err
 	}
 	return resp, nil
@@ -319,8 +325,9 @@ func DeleteProcessDefinitionResources(ctx context.Context, api ResourceDeleteAPI
 	return rs, err
 }
 
+// reportProcessDefinitionDeleteCompletion emits facts only after a keyed operation has started.
 func reportProcessDefinitionDeleteCompletion(progress func(d.OpsProgressEvent), plan d.DeleteProcessDefinitionPlanItem, resp d.ResourceDeleteResponse, err error, total int, noWait bool) {
-	if progress == nil || total <= 0 {
+	if progress == nil || total <= 0 || resp.Key == "" {
 		return
 	}
 	ok := err == nil && resp.Ok

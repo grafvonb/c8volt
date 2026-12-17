@@ -98,3 +98,32 @@ Started: 2026-12-17 10:47:55
 - Both wait choices use the same pre-deletion checks. The scripted rounds covered delayed and stale jobs, a worker race, fail-fast, deadline expiry and a positive definition count after the approved family stopped.
 - Focused and race-enabled tests passed using isolated ports and test-owned HTTP servers. Both version adapters verified frozen root identity and the approved listener tenant. Real engine behavior remains unverified.
 ---
+
+
+---
+## Iteration 4 - 2026-12-17 11:35
+**Work Unit**: User Story 1 — Unblock cancellation within the approved scope (T004 completed)
+**Tasks Completed**:
+- [x] T004: Execute the approved listener-aware purge through exact history cleanup and selected definition deletion.
+**Tasks Remaining in Work Unit**: 0
+**Commit**: This work-unit commit
+**Files Changed**:
+- c8volt/ops/client_test.go
+- internal/domain/resource.go
+- internal/services/ops/all_process_definitions_purge.go
+- internal/services/ops/all_process_definitions_purge_listeners.go
+- internal/services/ops/all_process_definitions_purge_plan.go
+- internal/services/ops/all_process_definitions_purge_plan_test.go
+- internal/services/ops/all_process_definitions_purge_test.go
+- internal/services/processdefinition/delete.go
+- internal/services/processinstance/bulk.go
+- internal/services/processinstance/selected_delete.go
+- internal/services/processinstance/selected_delete_test.go
+- specs/387-purge-skip-listeners/progress.md
+- specs/387-purge-skip-listeners/ralph-memory.md
+- specs/387-purge-skip-listeners/tasks.md
+**Learnings**:
+- The facade traces verified delayed and stale listener jobs, one root cancellation, exact child-first deletion, and equivalent safety checks with either wait choice. A confirmed absence skips history dispatch and a conflict stops its family before the ancestor.
+- A failed definition confirmation retains its request key and accepted status code. Fail-fast and interruption omit unstarted definition rows.
+- Focused tests and race-enabled domain, facade, ops, process-definition, process-instance, job, common and resource checks passed. The existing all-process-definitions command regressions also passed with the race detector. Real engine job visibility and cascade timing remain unverified.
+---

@@ -77,27 +77,19 @@ func (s *Service) coordinatePurgeCancellationListeners(ctx context.Context, scop
 	// Explicit definition keys can authorize a different tenant, and the
 	// approved members still constrain every candidate when tenant is omitted.
 	if scope.Intent.Selection.Key != "" && run.tenant != "" {
-		run.tenant = run.members[0].TenantId
+		run.tenant = scope.DeletePlan.Items[0].TenantId
 	}
-	exactDefinitionTenant := scope.Intent.Selection.Key != "" && run.tenant != scope.Intent.Tenant
-	run.options = append(slices.Clone(opts), func(cfg *services.CallCfg) {
-		cfg.NoWait = false
-		cfg.NoStateCheck = false
-		cfg.DryRun = false
-		cfg.Force = false
-		cfg.IgnoreTenant = scope.Intent.IgnoreTenant || exactDefinitionTenant
-		cfg.FailFast = request.FailFast
-		cfg.NoWorkerLimit = request.NoWorkerLimit
-		cfg.Progress = request.Progress
-		cfg.SuppressWorkflowDetailLogs = true
-		cfg.SuppressProcessInstanceDetailLogs = true
-	}, services.WithPurgeCancellationListenerTenant(run.tenant))
+	run.options = append(purgeListenerStageOptions(scope, request, false, opts), services.WithPurgeCancellationListenerTenant(run.tenant))
 	cancelOpts := append(slices.Clone(run.options), services.WithNoWait(), func(cfg *services.CallCfg) {
 		cfg.PurgeCancellationRoots = rootFacts
 	})
 
 	ctx, cancel := context.WithTimeout(ctx, poller.DefaultCompletionTimeout)
 	defer cancel()
+	rootCount, affected := len(roots), len(run.members)
+	reportPurgeListenerStage(request.Progress, d.OpsStageProgress{
+		Phase: "cancel", CoreResource: "process-instance tree(s)", Total: &rootCount, PlannedAffectedCount: &affected,
+	})
 	if err := ctx.Err(); err != nil {
 		return run.evidence, err
 	}
@@ -110,6 +102,7 @@ func (s *Service) coordinatePurgeCancellationListeners(ctx context.Context, scop
 		return run.evidence, err
 	}
 
+	reportPurgeListenerStage(request.Progress, d.OpsStageProgress{Phase: "drain process instances"})
 	err = poller.WaitForCompletion(ctx, s.log, poller.DefaultCompletionTimeout, true, func(ctx context.Context) (poller.JobPollStatus, error) {
 		done, err := s.checkPurgeCancellationRound(ctx, scope.DeletePlan.Items, &run)
 		return poller.JobPollStatus{Success: done, Message: run.evidence.report.Blocker}, err
@@ -135,6 +128,31 @@ func (s *Service) coordinatePurgeCancellationListeners(ctx context.Context, scop
 	run.evidence.report.Status = d.OpsWorkflowStepStatusConfirmed
 	run.evidence.report.Blocker = ""
 	return run.evidence, nil
+}
+
+// purgeListenerStageOptions applies the effective controls last. A verified
+// explicit foreign-tenant definition needs exact reads through confirmation.
+func purgeListenerStageOptions(scope d.AllProcessDefinitionsPurgeScope, request d.AllProcessDefinitionsPurgeRequest, noWait bool, opts []services.CallOption) []services.CallOption {
+	exactForeignTenant := scope.Intent.Selection.Key != "" && scope.Intent.Tenant != "" && scope.DeletePlan.Items[0].TenantId != scope.Intent.Tenant
+	return append(slices.Clone(opts), func(cfg *services.CallCfg) {
+		cfg.NoWait = noWait
+		cfg.NoStateCheck = false
+		cfg.DryRun = false
+		cfg.Force = false
+		cfg.IgnoreTenant = scope.Intent.IgnoreTenant || exactForeignTenant
+		cfg.FailFast = request.FailFast
+		cfg.NoWorkerLimit = request.NoWorkerLimit
+		cfg.Progress = request.Progress
+		cfg.SuppressWorkflowDetailLogs = true
+		cfg.SuppressProcessInstanceDetailLogs = true
+	})
+}
+
+// reportPurgeListenerStage emits stage facts without per-round output.
+func reportPurgeListenerStage(progress func(d.OpsProgressEvent), stage d.OpsStageProgress) {
+	if progress != nil {
+		progress(d.OpsProgressEvent{Kind: d.OpsProgressEventKindStage, Stage: &stage})
+	}
 }
 
 // verifyPurgeCancellationRoots requires positive evidence for every approved

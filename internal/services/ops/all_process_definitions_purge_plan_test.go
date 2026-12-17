@@ -279,7 +279,8 @@ func (a purgeApprovalTenantAPI) ProcessInstanceSearchTenant(opts ...services.Cal
 func TestPurgeSkipListenersExplicitDefinition(t *testing.T) {
 	t.Parallel()
 	const key = "9223372036854775807"
-	var lookups int
+	var lookups, deletes int
+	var unfinished int64
 	pd := stubProcessDefinitionAPI{getProcessDefinition: func(_ context.Context, got string, opts ...services.CallOption) (d.ProcessDefinition, error) {
 		require.Equal(t, key, got)
 		lookups++
@@ -287,12 +288,18 @@ func TestPurgeSkipListenersExplicitDefinition(t *testing.T) {
 		ret := d.ProcessDefinition{Key: key, TenantId: "explicit"}
 		if cfg.WithStat {
 			require.True(t, cfg.IgnoreTenant)
-			ret.Statistics = &d.ProcessDefinitionStatistics{}
+			ret.Statistics = &d.ProcessDefinitionStatistics{Active: unfinished}
 		}
 		return ret, nil
 	}}
-	api := NewWithProcessDefinitionPurge(purgeApprovalTenantAPI{tenant: "configured"}, nil, pd, stubResourceAPI{})
-	request := d.AllProcessDefinitionsPurgeRequest{Selection: d.ProcessDefinitionFilter{Key: key}, Force: true, DryRun: true, SkipListeners: true}
+	resource := stubResourceAPI{delete: func(_ context.Context, got string, opts ...services.CallOption) (d.ResourceDeleteResponse, error) {
+		require.Equal(t, key, got)
+		require.True(t, services.ApplyCallOptions(opts).NoWait)
+		deletes++
+		return d.ResourceDeleteResponse{Ok: true}, nil
+	}}
+	api := NewWithProcessDefinitionPurge(purgeApprovalTenantAPI{tenant: "configured"}, nil, pd, resource)
+	request := d.AllProcessDefinitionsPurgeRequest{Selection: d.ProcessDefinitionFilter{Key: key}, Force: true, DryRun: true, SkipListeners: true, NoWait: true}
 	preview, err := api.PurgeAllProcessDefinitions(context.Background(), request)
 	require.NoError(t, err)
 	require.Equal(t, 2, lookups)
@@ -302,9 +309,22 @@ func TestPurgeSkipListenersExplicitDefinition(t *testing.T) {
 	require.Equal(t, []string{"explicit"}, preview.DeletePlan.TenantEvidence.ResolvedTenantIDs)
 	request.DryRun = false
 	request.ApprovedPlan = preview.ApprovedPlan
+	unfinished = 1
 	partial, err := api.PurgeAllProcessDefinitions(context.Background(), request)
-	require.ErrorIs(t, err, d.ErrUnsupported)
-	require.Equal(t, 2, lookups)
+	require.ErrorIs(t, err, d.ErrPrecondition)
+	require.Equal(t, 3, lookups)
+	require.Zero(t, deletes)
 	require.Equal(t, preview.DeletePlan.CandidateProcessDefinitionKeys, partial.DeletePlan.CandidateProcessDefinitionKeys)
 	require.False(t, partial.Deletion.Submitted)
+	require.Equal(t, "definition_drain", partial.Listeners.Blocker)
+
+	unfinished = 0
+	applied, err := api.PurgeAllProcessDefinitions(context.Background(), request)
+	require.NoError(t, err)
+	require.Equal(t, 4, lookups)
+	require.Equal(t, 1, deletes)
+	require.Equal(t, d.AllProcessDefinitionsPurgeOutcomeDeleted, applied.Outcome)
+	require.Equal(t, d.OpsWorkflowStepStatusSkipped, applied.Listeners.Status)
+	require.Equal(t, d.OpsWorkflowStepStatusSkipped, applied.Deletion.HistoryStatus)
+	require.Equal(t, d.OpsWorkflowStepStatusSubmitted, applied.Deletion.Status)
 }

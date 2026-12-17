@@ -8,8 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ferr "github.com/grafvonb/c8volt/c8volt/ferrors"
@@ -17,10 +23,17 @@ import (
 	"github.com/grafvonb/c8volt/c8volt/incident"
 	"github.com/grafvonb/c8volt/c8volt/process"
 	"github.com/grafvonb/c8volt/c8volt/resource"
+	"github.com/grafvonb/c8volt/config"
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	jsvc "github.com/grafvonb/c8volt/internal/services/job"
 	opsvc "github.com/grafvonb/c8volt/internal/services/ops"
+	pdsvc "github.com/grafvonb/c8volt/internal/services/processdefinition"
+	pisvc "github.com/grafvonb/c8volt/internal/services/processinstance"
+	rsvc "github.com/grafvonb/c8volt/internal/services/resource"
+	"github.com/grafvonb/c8volt/toolx"
 	"github.com/grafvonb/c8volt/typex"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1743,4 +1756,369 @@ func TestPurgeSkipListenersClientFailure(t *testing.T) {
 	require.Equal(t, 2, result.Listeners.InstanceCount)
 	require.Equal(t, result.Report.Listeners, result.Listeners)
 	require.NotSame(t, result.Report.Listeners, result.Listeners)
+}
+
+const (
+	purgeClientRoot  = "2251799813685101"
+	purgeClientChild = "2251799813685102"
+)
+
+// TestPurgeSkipListenersClientWorkflow exercises the full public entry point and
+// versioned clients with a transport that owns every response and records writes.
+func TestPurgeSkipListenersClientWorkflow(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		version   toolx.CamundaVersion
+		approved  bool
+		noWait    bool
+		allAbsent bool
+		blocker   string
+		failAt    string
+		wantError error
+	}{
+		{name: "approved and confirmed", version: toolx.V89, approved: true},
+		{name: "direct with explicit no wait", version: toolx.V89, noWait: true},
+		{name: "deferred history without a batch", version: toolx.V810},
+		{name: "approved members become absent", version: toolx.V89, approved: true, noWait: true, allAbsent: true},
+		{name: "missing job dependency", version: toolx.V89, blocker: "root_cancellation", wantError: ferr.ErrLocalPrecondition},
+		{name: "missing history capability", version: toolx.V89, blocker: "history_capability", wantError: ferr.ErrUnsupported},
+		{name: "history conflict", version: toolx.V89, failAt: "history", wantError: ferr.ErrConflict},
+		{name: "definition visibility denied after acceptance", version: toolx.V89, failAt: "visibility", wantError: ferr.ErrLocalPrecondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fixture := &purgeClientTransport{
+					t: t, deferred: tc.version == toolx.V810, failAt: tc.failAt,
+					completed: make(map[string]bool), deleted: make(map[string]bool),
+				}
+				cfg := config.New()
+				cfg.App.CamundaVersion = tc.version
+				cfg.App.Tenant = "tenant"
+				cfg.APIs.Camunda.BaseURL = "http://purge-fixture.invalid"
+				log := slog.New(slog.NewTextHandler(io.Discard, nil))
+				httpClient := &http.Client{Transport: fixture}
+				pd, err := pdsvc.New(cfg, httpClient, log)
+				require.NoError(t, err)
+				pi, err := pisvc.New(cfg, httpClient, log)
+				require.NoError(t, err)
+				jobs, err := jsvc.New(cfg, httpClient, log)
+				require.NoError(t, err)
+				resources, err := rsvc.New(cfg, httpClient, log)
+				require.NoError(t, err)
+				scopedJobs := jsvc.NewWithProcessScope(jobs, pd, pi, nil, cfg)
+				switch tc.blocker {
+				case "root_cancellation":
+					scopedJobs = nil
+				case "history_capability":
+					resources = purgeClientUnsupportedResource{resources}
+				}
+				api := New(opsvc.NewWithRepairDependencies(nil, pi, nil, pd, resources, scopedJobs, tc.version, log), log)
+
+				var phases []string
+				var cancellationDispositions []CompletionDisposition
+				req := AllProcessDefinitionsPurgeRequest{
+					Selection: ProcessDefinitionSelection{Key: "20"}, Workers: 2,
+					Force: true, SkipListeners: true, NoWait: tc.noWait, AutoConfirm: !tc.approved,
+					Progress: func(event ProgressEvent) {
+						if event.Stage != nil {
+							phases = append(phases, event.Stage.Phase)
+						}
+						if event.Completion != nil && event.Completion.Phase == "cancel" {
+							cancellationDispositions = append(cancellationDispositions, event.Completion.Disposition)
+						}
+					},
+				}
+				if tc.approved {
+					req.DryRun = true
+					preview, err := api.PurgeAllProcessDefinitions(t.Context(), req)
+					require.NoError(t, err)
+					require.NotNil(t, preview.ApprovedPlan)
+					require.Equal(t, 2, preview.Listeners.InstanceCount)
+					require.Empty(t, fixture.actions)
+					req.ApprovedPlan, req.DryRun = preview.ApprovedPlan, false
+					preview.DeletePlan.CandidateProcessDefinitionKeys[0] = "999"
+					fixture.absent = tc.allAbsent
+				}
+				out, err := api.PurgeAllProcessDefinitions(t.Context(), req)
+				if tc.wantError == nil {
+					require.NoError(t, err)
+					require.Equal(t, AllProcessDefinitionsPurgeOutcomeDeleted, out.Outcome)
+				} else {
+					require.ErrorIs(t, err, tc.wantError)
+					require.Equal(t, AllProcessDefinitionsPurgeOutcomeFailed, out.Outcome)
+				}
+				if tc.blocker != "" {
+					require.Equal(t, tc.blocker, out.Listeners.Blocker)
+					require.Equal(t, WorkflowStepStatusBlocked, out.Listeners.Status)
+					require.Equal(t, 1, out.Listeners.RootCount)
+					require.False(t, out.Deletion.HistoryStarted)
+					require.False(t, out.Deletion.Submitted)
+					require.Empty(t, fixture.actions)
+					return
+				}
+				require.Equal(t, WorkflowStepStatusConfirmed, out.Listeners.Status)
+				if tc.allAbsent {
+					require.Equal(t, []string{"round 1", "drain 20", "definition 20"}, fixture.actions)
+					require.Equal(t, []CompletionDisposition{CompletionDispositionSkipped}, cancellationDispositions)
+					require.Equal(t, []string{"cancel", "drain process instances", "delete process definitions"}, phases)
+					require.False(t, out.Deletion.HistoryStarted)
+					require.Equal(t, WorkflowStepStatusSkipped, out.Deletion.HistoryStatus)
+					require.Equal(t, WorkflowStepStatusSubmitted, out.Deletion.Status)
+					return
+				}
+				require.Equal(t, []CompletionDisposition{CompletionDispositionSubmitted}, cancellationDispositions)
+				require.Equal(t, 6, out.Listeners.Rounds)
+				require.Equal(t, 2, out.Listeners.AttemptedCount)
+				require.Equal(t, 2, out.Listeners.ObservedCompletedCount)
+				require.Equal(t, "701", out.Listeners.Items[0].JobKey)
+				require.Equal(t, purgeClientChild, out.Listeners.Items[0].ProcessInstanceKey)
+				require.Equal(t, "702", out.Listeners.Items[1].JobKey)
+				require.Equal(t, purgeClientRoot, out.Listeners.Items[1].ProcessInstanceKey)
+				require.Equal(t, out.Listeners, out.Report.Listeners)
+				require.Equal(t, out.Deletion, out.Report.Deletion)
+				out.Listeners.Items[0].JobKey = "edited"
+				require.Equal(t, "701", out.Report.Listeners.Items[0].JobKey)
+				require.Equal(t, 1, fixture.seedSearches)
+				require.Equal(t, 1, fixture.cancelRequests)
+				require.True(t, out.Deletion.HistoryStarted)
+				require.Nil(t, out.ApprovedPlan)
+
+				want := []string{"cancel " + purgeClientRoot, "round 1", "round 2", "round 3", "complete 701", "round 4", "complete 702", "round 5", "round 6", "drain 20", "history " + purgeClientChild}
+				if tc.failAt == "history" {
+					require.Equal(t, want, fixture.actions)
+					require.Equal(t, []string{"cancel", "drain process instances", "delete"}, phases)
+					require.Equal(t, WorkflowStepStatusFailed, out.Deletion.HistoryStatus)
+					require.False(t, out.Deletion.Submitted)
+					require.Empty(t, out.Deletion.Items)
+					return
+				}
+				if !tc.noWait {
+					want = append(want, "confirm history "+purgeClientChild)
+				}
+				want = append(want, "history "+purgeClientRoot)
+				if !tc.noWait {
+					want = append(want, "confirm history "+purgeClientRoot)
+				}
+				want = append(want, "definition 20")
+				if !tc.noWait {
+					if tc.version == toolx.V89 {
+						want = append(want, "confirm definition batch")
+					}
+					want = append(want, "confirm definition 20")
+				}
+				require.Equal(t, want, fixture.actions)
+				require.Equal(t, []string{"cancel", "drain process instances", "delete", "delete process definitions"}, phases)
+				require.True(t, out.Deletion.Submitted)
+				require.Equal(t, typex.Keys{"20"}, out.Deletion.SubmittedProcessDefinitionKeys)
+				require.Equal(t, tc.noWait, out.Deletion.NoWait)
+				require.Equal(t, !tc.noWait && tc.wantError == nil, out.Deletion.Confirmed)
+				require.Len(t, out.Deletion.Items, 1)
+				require.Equal(t, tc.wantError == nil, out.Deletion.Items[0].Ok)
+				require.Equal(t, http.StatusOK, out.Deletion.Items[0].StatusCode)
+				if tc.version == toolx.V810 {
+					require.Empty(t, out.Deletion.Items[0].BatchOperationKey)
+					require.Empty(t, out.Deletion.Items[0].BatchState)
+				}
+				out.Deletion.SubmittedProcessDefinitionKeys[0] = "edited"
+				require.Equal(t, typex.Keys{"20"}, out.Report.Deletion.SubmittedProcessDefinitionKeys)
+				switch {
+				case tc.noWait:
+					require.Equal(t, WorkflowStepStatusSubmitted, out.Deletion.HistoryStatus)
+					require.Equal(t, WorkflowStepStatusSubmitted, out.Deletion.Status)
+				case tc.wantError != nil:
+					require.Equal(t, WorkflowStepStatusConfirmed, out.Deletion.HistoryStatus)
+					require.Equal(t, WorkflowStepStatusFailed, out.Deletion.Status)
+				default:
+					require.Equal(t, WorkflowStepStatusConfirmed, out.Deletion.HistoryStatus)
+					require.Equal(t, WorkflowStepStatusConfirmed, out.Deletion.Status)
+				}
+			})
+		})
+	}
+}
+
+// purgeClientUnsupportedResource hides the resource capability while preserving the other ports.
+type purgeClientUnsupportedResource struct{ rsvc.API }
+
+// purgeClientTransport models serial effects and concurrent reads without network or real time.
+type purgeClientTransport struct {
+	t              *testing.T
+	mu             sync.Mutex
+	deferred       bool
+	absent         bool
+	failAt         string
+	round          int
+	cancelRequests int
+	seedSearches   int
+	actions        []string
+	completed      map[string]bool
+	deleted        map[string]bool
+}
+
+// RoundTrip rejects every request outside the reviewed family, listener and definition fixture.
+func (f *purgeClientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	assert.Equal(f.t, "purge-fixture.invalid", req.URL.Host)
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	w := httptest.NewRecorder()
+	w.Header().Set("Content-Type", "application/json")
+	const definition = `{"processDefinitionKey":"20","processDefinitionId":"selected","processDefinitionVersion":1,"tenantId":"tenant"}`
+	page := func(total int, rows ...string) {
+		fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":%d}}`, strings.Join(rows, ","), total)
+	}
+	instance := func(key string) string {
+		def, parent, state := "10", "", "ACTIVE"
+		if key == purgeClientChild {
+			def, parent = "20", purgeClientRoot
+		}
+		if f.completed["702"] {
+			state = "TERMINATED"
+		}
+		return fmt.Sprintf(`{"processInstanceKey":%q,"processDefinitionKey":%q,"parentProcessInstanceKey":%q,"tenantId":"tenant","state":%q}`, key, def, parent, state)
+	}
+	job := func(key, owner, state string) string {
+		return fmt.Sprintf(`{"jobKey":%q,"processInstanceKey":%q,"tenantId":"tenant","kind":"TASK_LISTENER","listenerEventType":"CANCELING","state":%q}`, key, owner, state)
+	}
+	switch req.Method + " " + req.URL.Path {
+	case "GET /process-definitions/20":
+		switch {
+		case f.deleted["20"]:
+			f.actions = append(f.actions, "confirm definition 20")
+			if f.failAt == "visibility" {
+				w.WriteHeader(http.StatusForbidden)
+			} else {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			fmt.Fprint(w, "{}")
+		default:
+			fmt.Fprint(w, definition)
+		}
+	case "POST /process-instances/search":
+		var body struct{ Filter, Page map[string]any }
+		assert.NoError(f.t, json.NewDecoder(req.Body).Decode(&body))
+		if parent := body.Filter["parentProcessInstanceKey"]; parent != nil {
+			assert.Zero(f.t, f.cancelRequests, "history deletion must not traverse live children")
+			if parent == purgeClientRoot {
+				page(1, instance(purgeClientChild))
+			} else {
+				assert.Equal(f.t, purgeClientChild, parent)
+				page(0)
+			}
+		} else {
+			assert.Equal(f.t, "20", body.Filter["processDefinitionKey"])
+			state := body.Filter["state"]
+			union, _ := state.(map[string]any)
+			unfinished := state == "ACTIVE" && !f.deferred || union["$in"] != nil
+			switch {
+			case body.Page["limit"] == float64(500):
+				f.seedSearches++
+				assert.Zero(f.t, f.cancelRequests, "execution must not discover new seeds")
+				page(1, instance(purgeClientChild))
+			case unfinished && f.cancelRequests == 0 && !f.absent:
+				page(1, instance(purgeClientChild))
+			default:
+				// The definition counts zero immediately after cancellation.
+				// Neither this count nor an empty early job search proves a stopped family.
+				if unfinished && (f.cancelRequests != 0 || f.absent) {
+					f.actions = append(f.actions, "drain 20")
+					assert.True(f.t, f.completed["702"] || f.absent)
+				}
+				page(0)
+			}
+		}
+	case "GET /process-instances/" + purgeClientRoot, "GET /process-instances/" + purgeClientChild:
+		key := strings.TrimPrefix(req.URL.Path, "/process-instances/")
+		if f.deleted[key] {
+			f.actions = append(f.actions, "confirm history "+key)
+		}
+		if f.deleted[key] || f.absent {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, "{}")
+		} else {
+			fmt.Fprint(w, instance(key))
+		}
+	case "POST /process-instances/" + purgeClientRoot + "/cancellation":
+		f.cancelRequests++
+		f.actions = append(f.actions, "cancel "+purgeClientRoot)
+		_, bounded := req.Context().Deadline()
+		assert.True(f.t, bounded)
+		w.WriteHeader(http.StatusAccepted)
+	case "POST /jobs/search":
+		var body struct{ Filter map[string]any }
+		assert.NoError(f.t, json.NewDecoder(req.Body).Decode(&body))
+		if key, exact := body.Filter["jobKey"].(string); exact {
+			owner := purgeClientChild
+			if key == "702" {
+				owner = purgeClientRoot
+			} else {
+				assert.Equal(f.t, "701", key)
+			}
+			state := "CREATED"
+			if f.completed[key] {
+				state = "COMPLETED"
+			}
+			page(1, job(key, owner, state))
+			break
+		}
+		assert.Equal(f.t, map[string]any{
+			"kind": "TASK_LISTENER", "listenerEventType": "CANCELING", "tenantId": "tenant",
+			"processInstanceKey": map[string]any{"$in": []any{purgeClientRoot, purgeClientChild}},
+		}, body.Filter)
+		f.round++
+		f.actions = append(f.actions, fmt.Sprintf("round %d", f.round))
+		switch f.round {
+		case 3:
+			page(2, job("701", purgeClientChild, "CREATED"), job("799", "100", "CREATED"))
+		case 4:
+			page(2, job("701", purgeClientChild, "CREATED"), job("702", purgeClientRoot, "CREATED"))
+		case 5:
+			page(1, job("702", purgeClientRoot, "CREATED"))
+		default:
+			page(0)
+		}
+	case "POST /jobs/701/completion", "POST /jobs/702/completion":
+		key := strings.Split(req.URL.Path, "/")[2]
+		assert.False(f.t, f.completed[key])
+		var payload map[string]any
+		assert.NoError(f.t, json.NewDecoder(req.Body).Decode(&payload))
+		assert.Equal(f.t, map[string]any{"variables": map[string]any{}}, payload)
+		f.completed[key] = true
+		f.actions = append(f.actions, "complete "+key)
+		w.WriteHeader(http.StatusNoContent)
+	case "POST /process-instances/" + purgeClientRoot + "/deletion", "POST /process-instances/" + purgeClientChild + "/deletion":
+		key := strings.Split(req.URL.Path, "/")[2]
+		f.actions = append(f.actions, "history "+key)
+		_, bounded := req.Context().Deadline()
+		assert.False(f.t, bounded, "history must use the original caller context")
+		if f.failAt == "history" {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, "{}")
+			break
+		}
+		f.deleted[key] = true
+		w.WriteHeader(http.StatusNoContent)
+	case "POST /resources/20/deletion":
+		f.actions = append(f.actions, "definition 20")
+		var body map[string]any
+		assert.NoError(f.t, json.NewDecoder(req.Body).Decode(&body))
+		assert.Equal(f.t, map[string]any{"deleteHistory": true}, body)
+		f.deleted["20"] = true
+		if f.deferred {
+			fmt.Fprint(w, `{"resourceKey":"20"}`)
+		} else {
+			fmt.Fprint(w, `{"resourceKey":"20","batchOperation":{"batchOperationKey":"900"}}`)
+		}
+	case "GET /batch-operations/900":
+		f.actions = append(f.actions, "confirm definition batch")
+		fmt.Fprint(w, `{"batchOperationKey":"900","state":"COMPLETED"}`)
+	default:
+		f.t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+	response := w.Result()
+	response.Request = req
+	return response, nil
 }
