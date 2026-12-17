@@ -730,3 +730,25 @@ func (stubDryRunProcessInstanceAPI) ProcessInstanceSearchTenant(...services.Call
 func (s stubDryRunProcessInstanceAPI) DeleteProcessInstanceExact(ctx context.Context, key string, opts ...services.CallOption) (d.DeleteResponse, error) {
 	return s.DeleteProcessInstance(ctx, key, opts...)
 }
+
+// TestPurgeSkipListenersFrozenDryRunRejectsAncestryDisagreement prevents approval when the
+// descendant list contradicts an otherwise complete seed ancestry.
+func TestPurgeSkipListenersFrozenDryRunRejectsAncestryDisagreement(t *testing.T) {
+	t.Parallel()
+	root := d.ProcessInstance{Key: "101", ProcessDefinitionKey: "10", TenantId: "tenant", State: d.StateActive}
+	child := d.ProcessInstance{Key: "102", ParentKey: "101", ProcessDefinitionKey: "20", TenantId: "tenant", State: d.StateActive}
+	api := stubDryRunProcessInstanceAPI{
+		ancestryResult: func(_ context.Context, key string, _ ...services.CallOption) (pitraversal.Result, error) {
+			parent := root
+			parent.ProcessDefinitionKey = "30"
+			return pitraversal.Result{StartKey: key, RootKey: root.Key, Keys: []string{child.Key, root.Key}, Chain: map[string]d.ProcessInstance{root.Key: parent, child.Key: child}, Outcome: pitraversal.OutcomeComplete}, nil
+		},
+		descendantsResult: func(_ context.Context, key string, opts ...services.CallOption) (pitraversal.Result, error) {
+			require.True(t, services.ApplyCallOptions(opts).RequireExplicitProcessInstanceContinuation)
+			return pitraversal.Result{StartKey: key, RootKey: key, Keys: []string{root.Key, child.Key}, Chain: map[string]d.ProcessInstance{root.Key: root, child.Key: child}, Outcome: pitraversal.OutcomeComplete}, nil
+		},
+	}
+	families, err := DryRunFrozenCancellationFamilies(context.Background(), api, []d.ProcessInstance{child}, 1)
+	require.ErrorIs(t, err, d.ErrPrecondition)
+	require.Empty(t, families)
+}

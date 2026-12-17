@@ -1718,3 +1718,29 @@ func (s stubOpsService) AnalyseSlowProcessInstances(ctx context.Context, request
 }
 
 var _ opsvc.API = stubOpsService{}
+
+// TestPurgeSkipListenersClientFailure retains the preview evidence alongside the original facade class.
+func TestPurgeSkipListenersClientFailure(t *testing.T) {
+	t.Parallel()
+	api := stubOpsService{
+		allProcessDefinitionsPurge: func(_ context.Context, request d.AllProcessDefinitionsPurgeRequest, opts ...services.CallOption) (d.AllProcessDefinitionsPurgeResult, error) {
+			require.True(t, request.SkipListeners)
+			require.True(t, services.ApplyCallOptions(opts).DryRun)
+			require.True(t, services.ApplyCallOptions(opts).Force)
+			require.True(t, services.ApplyCallOptions(opts).NoWait)
+			listeners := &d.PurgeListenerReport{Status: d.OpsWorkflowStepStatusBlocked, Blocker: "incomplete_scope", RootCount: 1, InstanceCount: 2}
+			return d.AllProcessDefinitionsPurgeResult{
+				Request: request, Outcome: d.AllProcessDefinitionsPurgeOutcomeFailed, Listeners: listeners,
+				Report:    d.AllProcessDefinitionsPurgeReport{SkipListeners: true, Listeners: listeners},
+				Discovery: d.ProcessDefinitionDiscoveryResult{CandidateProcessDefinitionKeys: []string{"20"}},
+			}, d.ErrMalformedResponse
+		},
+	}
+	result, err := New(api, slog.Default()).PurgeAllProcessDefinitions(context.Background(), AllProcessDefinitionsPurgeRequest{SkipListeners: true}, foptions.WithDryRun(), foptions.WithForce(), foptions.WithNoWait())
+	require.ErrorIs(t, err, ferr.ErrMalformedResponse)
+	require.Equal(t, AllProcessDefinitionsPurgeOutcomeFailed, result.Outcome)
+	require.Equal(t, typex.Keys{"20"}, result.Discovery.CandidateProcessDefinitionKeys)
+	require.Equal(t, 2, result.Listeners.InstanceCount)
+	require.Equal(t, result.Report.Listeners, result.Listeners)
+	require.NotSame(t, result.Report.Listeners, result.Listeners)
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/httpc"
+	"github.com/grafvonb/c8volt/internal/services/processinstance/searchpaging"
 	pitraversal "github.com/grafvonb/c8volt/internal/services/processinstance/traversal"
 	"github.com/grafvonb/c8volt/internal/services/processinstance/waiter"
 	"github.com/grafvonb/c8volt/internal/services/processinstance/walker"
@@ -174,8 +175,15 @@ func (s *Service) GetProcessInstance(ctx context.Context, key string, opts ...se
 	return fromProcessInstanceResult(*payload), nil
 }
 
+// GetDirectChildrenOfProcessInstance uses exhaustive child discovery when a caller needs frozen membership.
 func (s *Service) GetDirectChildrenOfProcessInstance(ctx context.Context, key string, opts ...services.CallOption) ([]d.ProcessInstance, error) {
-	_ = services.ApplyCallOptions(opts)
+	if services.ApplyCallOptions(opts).RequireExplicitProcessInstanceContinuation {
+		items, err := searchpaging.CollectChildren(ctx, s, key, opts...)
+		if err != nil {
+			return items, fmt.Errorf("search child process instances: %w", err)
+		}
+		return items, nil
+	}
 	resp, err := s.SearchForProcessInstances(ctx, d.ProcessInstanceFilter{ParentKey: key}, 1000, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("search child process instances: %w", err)

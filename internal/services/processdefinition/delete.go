@@ -465,14 +465,8 @@ func completeProcessDefinitionDeleteImpact(ctx context.Context, piApi pisvc.API,
 	if err != nil {
 		return item, err
 	}
-	unfinishedKeys := processInstanceKeys(unfinishedInstances)
-	item.UnfinishedProcessInstanceKeys = unfinishedKeys
-	for _, instance := range unfinishedInstances {
-		if instance.State == d.StateActive {
-			item.ActiveProcessInstanceKeys = append(item.ActiveProcessInstanceKeys, instance.Key)
-		}
-	}
-	item.ActiveProcessInstanceKeys = types.Keys(item.ActiveProcessInstanceKeys).Unique()
+	setProcessDefinitionUnfinishedKeys(&item, unfinishedInstances)
+	unfinishedKeys := types.Keys(item.UnfinishedProcessInstanceKeys)
 	if len(unfinishedKeys) == 0 {
 		return item, fmt.Errorf("%w: unfinished discovery returned no keys after a positive observation", d.ErrMalformedResponse)
 	}
@@ -491,6 +485,17 @@ func completeProcessDefinitionDeleteImpact(ctx context.Context, piApi pisvc.API,
 	return item, nil
 }
 
+// setProcessDefinitionUnfinishedKeys preserves the ordered unfinished set and its active subset.
+func setProcessDefinitionUnfinishedKeys(item *d.DeleteProcessDefinitionPlanItem, instances []d.ProcessInstance) {
+	item.UnfinishedProcessInstanceKeys = processInstanceKeys(instances)
+	for _, instance := range instances {
+		if instance.State == d.StateActive {
+			item.ActiveProcessInstanceKeys = append(item.ActiveProcessInstanceKeys, instance.Key)
+		}
+	}
+	item.ActiveProcessInstanceKeys = types.Keys(item.ActiveProcessInstanceKeys).Unique()
+}
+
 // listUnfinishedProcessInstancesForDefinition requires authoritative completion and
 // advancing continuation before feeding a deduplicated scope into root planning.
 func listUnfinishedProcessInstancesForDefinition(ctx context.Context, piApi pisvc.API, key string, opts ...services.CallOption) ([]d.ProcessInstance, error) {
@@ -498,14 +503,8 @@ func listUnfinishedProcessInstancesForDefinition(ctx context.Context, piApi pisv
 	if strings.TrimSpace(key) == "" {
 		return nil, fmt.Errorf("%w: unfinished discovery requires a definition key", d.ErrValidation)
 	}
-	filter := d.ProcessInstanceFilter{ProcessDefinitionKey: key}
-	err := piApi.ValidateProcessInstanceStates(d.States{d.StateSuspended})
-	switch {
-	case err == nil:
-		filter.States = d.States{d.StateActive, d.StateSuspended}
-	case errors.Is(err, d.ErrUnsupported):
-		filter.State = d.StateActive
-	default:
+	filter, err := unfinishedProcessDefinitionInstanceFilter(piApi, key)
+	if err != nil {
 		return nil, err
 	}
 	pageReq := d.ProcessInstancePageRequest{Size: pageSize}
@@ -546,6 +545,21 @@ func listUnfinishedProcessInstancesForDefinition(ctx context.Context, piApi pisv
 	}
 }
 
+// unfinishedProcessDefinitionInstanceFilter selects supported unfinished states for impact discovery.
+func unfinishedProcessDefinitionInstanceFilter(piAPI pisvc.API, key string) (d.ProcessInstanceFilter, error) {
+	filter := d.ProcessInstanceFilter{ProcessDefinitionKey: key}
+	err := piAPI.ValidateProcessInstanceStates(d.States{d.StateSuspended})
+	switch {
+	case err == nil:
+		filter.States = d.States{d.StateActive, d.StateSuspended}
+	case errors.Is(err, d.ErrUnsupported):
+		filter.State = d.StateActive
+	default:
+		return filter, err
+	}
+	return filter, nil
+}
+
 // countUnfinishedProcessInstancesForDefinition reloads the current unfinished count from process-definition statistics.
 func countUnfinishedProcessInstancesForDefinition(ctx context.Context, pdApi API, key string, opts ...services.CallOption) (int64, error) {
 	item, err := getProcessDefinitionDeletePlanBase(ctx, pdApi, key, opts...)
@@ -554,13 +568,23 @@ func countUnfinishedProcessInstancesForDefinition(ctx context.Context, pdApi API
 
 // getProcessDefinitionDeletePlanBase loads process-definition metadata and statistics for delete planning.
 func getProcessDefinitionDeletePlanBase(ctx context.Context, pdApi API, key string, opts ...services.CallOption) (d.DeleteProcessDefinitionPlanItem, error) {
-	item := d.DeleteProcessDefinitionPlanItem{Key: key}
+	pd, err := readProcessDefinitionDeleteStatistics(ctx, pdApi, key, opts...)
+	if err != nil {
+		return d.DeleteProcessDefinitionPlanItem{Key: key}, err
+	}
+	return processDefinitionDeletePlanBase(key, pd)
+}
+
+// readProcessDefinitionDeleteStatistics requests the authoritative state observations used by deletion planning.
+func readProcessDefinitionDeleteStatistics(ctx context.Context, api API, key string, opts ...services.CallOption) (d.ProcessDefinition, error) {
 	statOpts := append([]services.CallOption{}, opts...)
 	statOpts = append(statOpts, services.WithStat())
-	pd, err := pdApi.GetProcessDefinition(ctx, key, statOpts...)
-	if err != nil {
-		return item, err
-	}
+	return api.GetProcessDefinition(ctx, key, statOpts...)
+}
+
+// processDefinitionDeletePlanBase projects definition metadata and version-aware unfinished counts.
+func processDefinitionDeletePlanBase(key string, pd d.ProcessDefinition) (d.DeleteProcessDefinitionPlanItem, error) {
+	item := d.DeleteProcessDefinitionPlanItem{Key: key}
 	item.BpmnProcessId = pd.BpmnProcessId
 	item.ProcessVersion = pd.ProcessVersion
 	item.ProcessVersionTag = pd.ProcessVersionTag

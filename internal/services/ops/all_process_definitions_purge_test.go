@@ -1474,3 +1474,29 @@ func TestPurgeAllProcessDefinitionsSuspendedSupport(t *testing.T) {
 		})
 	}
 }
+
+// TestPurgeSkipListenersControls ensures invalid combinations never discover or mutate scope.
+func TestPurgeSkipListenersControls(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		request d.AllProcessDefinitionsPurgeRequest
+		options []services.CallOption
+		want    error
+	}{
+		{name: "preview requires force", request: d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, DryRun: true}, want: d.ErrValidation},
+		{name: "state check required", request: d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, Force: true, DryRun: true}, options: []services.CallOption{services.WithNoStateCheck()}, want: d.ErrValidation},
+		{name: "keys are not approval", request: d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, Force: true, DryRun: true, DiscoveredCandidateProcessDefinitionKeys: []string{}}, want: d.ErrValidation},
+		{name: "mutation disabled until coordinator is wired", request: d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, Force: true}, want: d.ErrUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := NewWithProcessDefinitionPurge(stubProcessInstanceAPI{}, nil, stubProcessDefinitionAPI{}, stubResourceAPI{})
+			result, err := api.PurgeAllProcessDefinitions(context.Background(), tc.request, tc.options...)
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, result.ApprovedPlan)
+			require.True(t, result.Report.SkipListeners)
+			require.Equal(t, d.AllProcessDefinitionsPurgeOutcomeFailed, result.Outcome)
+			require.False(t, result.Deletion.Submitted)
+		})
+	}
+}

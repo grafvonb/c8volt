@@ -2220,3 +2220,55 @@ func (unfinishedInstanceAPI) ProcessInstanceSearchTenant(...services.CallOption)
 func (s cleanupProcessInstanceAPI) DeleteProcessInstanceExact(ctx context.Context, key string, opts ...services.CallOption) (d.DeleteResponse, error) {
 	return s.DeleteProcessInstance(ctx, key, opts...)
 }
+
+// TestPurgeSkipListenersFrozenUnfinishedDiscovery checks raw duplicates, advancing sparse pages,
+// exact totals and ownership before an unfinished instance may seed cancellation planning.
+func TestPurgeSkipListenersFrozenUnfinishedDiscovery(t *testing.T) {
+	t.Parallel()
+	const definition = "20"
+	active := d.ProcessInstance{Key: "101", TenantId: "tenant", ProcessDefinitionKey: definition, State: d.StateActive}
+	suspended := d.ProcessInstance{Key: "102", TenantId: "tenant", ProcessDefinitionKey: definition, State: d.StateSuspended}
+	for _, tc := range []struct {
+		name      string
+		editFinal func(*d.ProcessInstancePage)
+		wantErr   error
+	}{
+		{name: "complete"},
+		{name: "edited duplicate", editFinal: func(page *d.ProcessInstancePage) { page.Items[0].ParentKey = "103" }, wantErr: d.ErrMalformedResponse},
+		{name: "foreign owner", editFinal: func(page *d.ProcessInstancePage) { page.Items[1].ProcessDefinitionKey = "30" }, wantErr: d.ErrMalformedResponse},
+		{name: "contradictory total", editFinal: func(page *d.ProcessInstancePage) { page.ReportedTotal.Count = 1 }, wantErr: d.ErrMalformedResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			api := unfinishedInstanceAPI{search: func(_ context.Context, filter d.ProcessInstanceFilter, req d.ProcessInstancePageRequest, opts ...services.CallOption) (d.ProcessInstancePage, error) {
+				require.Equal(t, d.ProcessInstanceFilter{ProcessDefinitionKey: definition, States: d.States{d.StateActive, d.StateSuspended}}, filter)
+				require.True(t, services.ApplyCallOptions(opts).RequireExplicitProcessInstanceContinuation)
+				calls++
+				switch calls {
+				case 1:
+					require.Empty(t, req.After)
+					return d.ProcessInstancePage{Request: req, Items: []d.ProcessInstance{active}, EndCursor: "first", OverflowState: d.ProcessInstanceOverflowStateHasMore}, nil
+				case 2:
+					require.Equal(t, "first", req.After)
+					return d.ProcessInstancePage{Request: req, EndCursor: "sparse", OverflowState: d.ProcessInstanceOverflowStateHasMore}, nil
+				default:
+					require.Equal(t, "sparse", req.After)
+					last := d.ProcessInstancePage{Request: req, Items: []d.ProcessInstance{active, suspended}, OverflowState: d.ProcessInstanceOverflowStateNoMore,
+						ReportedTotal: &d.ProcessInstanceReportedTotal{Count: 2, Kind: d.ProcessInstanceReportedTotalKindExact}}
+					if tc.editFinal != nil {
+						tc.editFinal(&last)
+					}
+					return last, nil
+				}
+			}}
+			items, err := discoverFrozenDefinitionSeeds(context.Background(), api, d.DeleteProcessDefinitionPlanItem{Key: definition, TenantId: "tenant"})
+			require.Equal(t, 3, calls)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []d.ProcessInstance{active, suspended}, items)
+		})
+	}
+}

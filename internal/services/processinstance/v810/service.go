@@ -191,14 +191,7 @@ func (s *Service) GetProcessInstance(ctx context.Context, key string, opts ...se
 
 // GetDirectChildrenOfProcessInstance exhausts every child page, preserving partial observations on failure.
 func (s *Service) GetDirectChildrenOfProcessInstance(ctx context.Context, key string, opts ...services.CallOption) ([]d.ProcessInstance, error) {
-	_ = services.ApplyCallOptions(opts)
-	request := d.ProcessInstanceSearchRequest{Filter: d.ProcessInstanceFilter{ParentKey: key}, Page: d.ProcessInstancePageRequest{Size: 1000}}
-	items := make([]d.ProcessInstance, 0)
-	seen := make(map[string]struct{})
-	_, err := searchpaging.Walk(ctx, s, request, false, func(page d.ProcessInstancePage, _ int32) (d.ProcessInstanceSearchCompletion, error) {
-		items = append(items, searchpaging.DistinctItems(page.Items, seen)...)
-		return "", nil
-	}, opts...)
+	items, err := searchpaging.CollectChildren(ctx, s, key, opts...)
 	if err != nil {
 		return items, fmt.Errorf("search child process instances: %w", err)
 	}

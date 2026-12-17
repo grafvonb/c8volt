@@ -19,12 +19,12 @@ import (
 
 // DryRunCancelOrDeletePlan expands distinct roots once, retaining observed partial scope on failure.
 func DryRunCancelOrDeletePlan(ctx context.Context, api API, keys typex.Keys, wantedWorkers int, opts ...services.CallOption) (d.DryRunPIKeyExpansion, error) {
-	plan, _, err := dryRunCancelOrDeletePlan(ctx, api, keys, wantedWorkers, opts...)
+	plan, _, _, err := dryRunCancelOrDeletePlan(ctx, api, keys, wantedWorkers, opts...)
 	return plan, err
 }
 
 // dryRunCancelOrDeletePlan shares family expansion with consumers that need frozen membership and order.
-func dryRunCancelOrDeletePlan(ctx context.Context, api API, keys typex.Keys, wantedWorkers int, opts ...services.CallOption) (d.DryRunPIKeyExpansion, []pitraversal.Result, error) {
+func dryRunCancelOrDeletePlan(ctx context.Context, api API, keys typex.Keys, wantedWorkers int, opts ...services.CallOption) (d.DryRunPIKeyExpansion, []pitraversal.Result, []pitraversal.Result, error) {
 	var roots typex.Keys
 	var collected typex.Keys
 	cfg := services.ApplyCallOptions(opts)
@@ -90,9 +90,9 @@ func dryRunCancelOrDeletePlan(ctx context.Context, api API, keys typex.Keys, wan
 	}
 	if traversalErr != nil {
 		plan.Outcome = d.TraversalOutcomeUnresolved
-		return plan, descendantResults, traversalErr
+		return plan, ancestryResults, descendantResults, traversalErr
 	}
-	return plan, descendantResults, validateDryRunPIKeyExpansion(plan)
+	return plan, ancestryResults, descendantResults, validateDryRunPIKeyExpansion(plan)
 }
 
 // PlanProcessInstanceMutationPages owns search-selected cancel/delete paging
