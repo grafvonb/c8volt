@@ -34,6 +34,12 @@ skips their handler logic. A worker can still win the race and run the handler.
 The purge handles jobs only on the approved root instances and their
 descendants, including owners that are still active.
 
+The bundled `C89_SimpleUserTaskWithCancelingLsnr` and
+`C810_SimpleUserTaskWithCancelingLsnr` examples each create a job of type
+`c8volt-canceling-task-listener` when their user task is canceled. Use the model
+for your Camunda version in an isolated environment: without a worker or explicit
+job completion, cancellation can remain pending.
+
 `--dry-run` shows the selected definitions, distinct roots and affected
 instances without submitting any changes. Cancellation can create more
 listener jobs after the preview. Interactive confirmation approves the

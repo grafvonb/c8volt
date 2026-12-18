@@ -49,6 +49,7 @@ func TestEmbedListCommand_DetailsFiltersFilesForConfiguredCamundaVersion(t *test
 	output := executeRootForTest(t, "--config", cfgPath, "embed", "list", "--with-paths")
 
 	require.Contains(t, output, "processdefinitions/C89_SimpleUserTask.bpmn")
+	require.Contains(t, output, "processdefinitions/C89_SimpleUserTaskWithCancelingLsnr.bpmn")
 	require.Contains(t, output, "processdefinitions/C89_MultipleSubProcessesParent.bpmn")
 	require.NotContains(t, output, "processdefinitions/C88_")
 }
@@ -68,6 +69,7 @@ func TestEmbedListCommand_V810UsesNativeProductionFixtures(t *testing.T) {
 		"processdefinitions/C810_SimpleParentWithIncidentSubprocess.bpmn",
 		"processdefinitions/C810_SimpleServiceTask.bpmn",
 		"processdefinitions/C810_SimpleUserTask.bpmn",
+		"processdefinitions/C810_SimpleUserTaskWithCancelingLsnr.bpmn",
 		"processdefinitions/C810_SimpleUserTaskWithIncident.bpmn",
 	}, "\n"), strings.TrimSpace(output))
 	require.NotContains(t, output, "processdefinitions/C88_")

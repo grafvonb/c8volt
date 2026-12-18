@@ -32,6 +32,7 @@ var c810ProductionDefinitions = []string{
 	"processdefinitions/C810_SimpleParentWithIncidentSubprocess.bpmn",
 	"processdefinitions/C810_SimpleServiceTask.bpmn",
 	"processdefinitions/C810_SimpleUserTask.bpmn",
+	"processdefinitions/C810_SimpleUserTaskWithCancelingLsnr.bpmn",
 	"processdefinitions/C810_SimpleUserTaskWithIncident.bpmn",
 }
 
@@ -84,6 +85,31 @@ func TestC810ProductionDefinitions(t *testing.T) {
 			sourcePath := strings.Replace(file, "C810_", "C89_", 1)
 			sourceData := readEmbeddedBPMN(t, sourcePath)
 			require.Equal(t, string(sourceData), normalizeC810Definition(data))
+		})
+	}
+}
+
+func TestSimpleUserTaskWithCancelingListener(t *testing.T) {
+	t.Parallel()
+
+	for _, prefix := range []string{"C89", "C810"} {
+		t.Run(prefix, func(t *testing.T) {
+			processID := prefix + "_SimpleUserTaskWithCancelingLsnr"
+			data := readEmbeddedBPMN(t, "processdefinitions/"+processID+".bpmn")
+			definition := parseBPMNDefinition(t, data)
+			require.Equal(t, []string{processID}, definition.ProcessIDs)
+			require.Equal(t, []string{processID}, definition.PlaneOwners)
+
+			var model struct {
+				Listeners []struct {
+					Event string `xml:"eventType,attr"`
+					Type  string `xml:"type,attr"`
+				} `xml:"process>userTask>extensionElements>taskListeners>taskListener"`
+			}
+			require.NoError(t, xml.Unmarshal(data, &model))
+			require.Len(t, model.Listeners, 1)
+			require.Equal(t, "canceling", model.Listeners[0].Event)
+			require.Equal(t, "c8volt-canceling-task-listener", model.Listeners[0].Type)
 		})
 	}
 }
