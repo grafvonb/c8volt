@@ -17,6 +17,8 @@ import (
 
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	"github.com/grafvonb/c8volt/internal/services/common"
+	"github.com/grafvonb/c8volt/internal/services/httpc"
 	"github.com/grafvonb/c8volt/toolx"
 	"github.com/grafvonb/c8volt/toolx/logging"
 	"github.com/grafvonb/c8volt/toolx/pool"
@@ -111,6 +113,30 @@ func CreateProcessInstances(ctx context.Context, api processInstanceCreator, dat
 
 // CancelProcessInstances schedules root cancellations and reports each observed disposition.
 func CancelProcessInstances(ctx context.Context, api API, log *slog.Logger, keys typex.Keys, wantedWorkers int, affectedCount int, opts ...services.CallOption) ([]d.Reporter, error) {
+	results, err := cancelProcessInstances(ctx, api, log, keys, wantedWorkers, affectedCount, false, opts...)
+	return toolx.MapSlice(results, func(result RootCancellationResult) d.Reporter { return result.Reporter }), err
+}
+
+// RootCancellationResult retains one approved root's evidence in input order,
+// including slots never started due to interruption or fail-fast.
+type RootCancellationResult struct {
+	RootKey           string
+	OperationStarted  bool
+	PostAttempted     bool
+	Reporter          d.Reporter
+	RequestError      error
+	RequestProvenance *common.PurgeRootCancellationRequestFailure
+}
+
+// CancelPurgeRoots keeps reconcilable POST failures in their root slots, while
+// returning definitive failures through the pool's ordinary fail-fast path.
+func CancelPurgeRoots(ctx context.Context, api API, log *slog.Logger, keys typex.Keys, wantedWorkers int, affectedCount int, opts ...services.CallOption) ([]RootCancellationResult, error) {
+	return cancelProcessInstances(ctx, api, log, keys, wantedWorkers, affectedCount, true, opts...)
+}
+
+// cancelProcessInstances shares scheduling and progress between ordinary and
+// approved-root cancellation without treating an eligible failure as success.
+func cancelProcessInstances(ctx context.Context, api API, log *slog.Logger, keys typex.Keys, wantedWorkers int, affectedCount int, detailed bool, opts ...services.CallOption) ([]RootCancellationResult, error) {
 	cfg := services.ApplyCallOptions(opts)
 	ukeys := keys.Unique()
 	lk := len(ukeys)
@@ -130,7 +156,7 @@ func CancelProcessInstances(ctx context.Context, api API, log *slog.Logger, keys
 	}
 	defer stopProgress()
 	reportProcessInstanceBulkFrozenProgress(cfg.Progress, "cancelling process instances", 0, lk)
-	rs, err := pool.ExecuteSlice[string, d.Reporter](ctx, ukeys, nw, cfg.FailFast, func(ctx context.Context, key string, _ int) (d.Reporter, error) {
+	rs, err := pool.ExecuteSlice[string, RootCancellationResult](ctx, ukeys, nw, cfg.FailFast, func(ctx context.Context, key string, _ int) (RootCancellationResult, error) {
 		work := progress.Start(key)
 		defer func() {
 			done := int(completed.Add(1))
@@ -138,6 +164,27 @@ func CancelProcessInstances(ctx context.Context, api API, log *slog.Logger, keys
 		}()
 		defer progress.Done(work)
 		resp, affected, err := api.CancelProcessInstance(ctx, key, opts...)
+		result := RootCancellationResult{
+			OperationStarted: true,
+			PostAttempted:    resp.PostAttempted,
+			Reporter:         d.Reporter{Key: key, Ok: resp.Ok, StatusCode: resp.StatusCode, Status: resp.Status},
+		}
+		if detailed {
+			result.RequestError = err
+			if err == nil && !resp.Ok {
+				cause := d.ErrPrecondition
+				if resp.StatusCode >= 400 {
+					cause = httpc.MapHTTPToDomain(resp.StatusCode)
+				}
+				err = fmt.Errorf("root %s cancellation failed: %w", key, cause)
+				result.RequestError = err
+			}
+			var provenance *common.PurgeRootCancellationRequestFailure
+			if approved, ok := cfg.PurgeCancellationRoots[key]; ok && approved.ParentKey == "" &&
+				!resp.Ok && resp.PostAttempted && errors.As(err, &provenance) && provenance.RootKey == key {
+				result.RequestProvenance = provenance
+			}
+		}
 		ok := err == nil && resp.Ok
 		disposition := processInstanceCompletionDisposition(ok, cfg.NoWait)
 		// In the approved purge path, a successful 200 is a terminal
@@ -145,20 +192,44 @@ func CancelProcessInstances(ctx context.Context, api API, log *slog.Logger, keys
 		if ok && cfg.PurgeCancellationRoots != nil && resp.StatusCode == http.StatusOK {
 			disposition = d.OpsCompletionDispositionSkipped
 		}
+		var failureDetail string
+		if !ok && detailed {
+			failureDetail = "root cancellation failed"
+			if result.RequestProvenance != nil {
+				failureDetail = fmt.Sprintf("root cancellation returned %d; reconciliation required", result.RequestProvenance.StatusCode)
+			}
+		} else {
+			failureDetail = processInstanceCompletionFailureDetail(ok, err, resp.Status)
+		}
 		reportProcessInstanceBulkCompletion(cfg.Progress, d.OpsCompletionProgress{
 			Phase:            "cancel",
 			CoreResource:     "process-instance tree(s)",
 			Total:            lk,
 			Identity:         key,
 			Disposition:      disposition,
-			FailureDetail:    processInstanceCompletionFailureDetail(ok, err, resp.Status),
+			FailureDetail:    failureDetail,
 			AffectedResource: "affected process instances",
 			AffectedCount:    processInstanceMutationAffectedCount(ok, err, lk, affectedCount, len(affected)),
 		})
-		return d.Reporter{Key: key, Ok: resp.Ok, StatusCode: resp.StatusCode, Status: resp.Status}, err
+		if result.RequestProvenance != nil {
+			return result, nil
+		}
+		return result, err
 	})
+	for i := range rs {
+		rs[i].RootKey = ukeys[i]
+	}
+	if detailed && err == nil && len(rs) > 0 {
+		err = ctx.Err()
+	}
 	if !cfg.NoWait && !cfg.SuppressWorkflowDetailLogs {
-		t, oks, noks := reporterTotals(rs)
+		t, oks := len(rs), 0
+		for _, result := range rs {
+			if result.Reporter.Ok {
+				oks++
+			}
+		}
+		noks := t - oks
 		if affectedCount > t {
 			log.Info(fmt.Sprintf("pi cancel done; roots %d, affected %d, ok %d (cancelled/terminal), failed %d", t, affectedCount, oks, noks))
 		} else {

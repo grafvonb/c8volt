@@ -23,7 +23,10 @@ import (
 	camundav810 "github.com/grafvonb/c8volt/internal/clients/camunda/v810/camunda"
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	"github.com/grafvonb/c8volt/internal/services/common"
+	"github.com/grafvonb/c8volt/internal/services/httpc"
 	v810 "github.com/grafvonb/c8volt/internal/services/processinstance/v810"
+	"github.com/grafvonb/c8volt/testx"
 	"github.com/grafvonb/c8volt/toolx/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2186,6 +2189,77 @@ func TestService_CombinedStatePageMetadata(t *testing.T) {
 				require.NotNil(t, page.ReportedTotal)
 			} else {
 				require.Nil(t, page.ReportedTotal)
+			}
+		})
+	}
+}
+
+// TestPurgeRootCancellation verifies a v8.10 POST 409 is marked only after
+// an approved identity check and never conflated with a precheck GET 409.
+func TestPurgeRootCancellation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		getStatus  int
+		tenant     string
+		postStatus int
+		wantErr    error
+	}{
+		{"approved POST 409", 200, "tenant", 409, d.ErrConflict},
+		{"precheck GET 409", 409, "", 0, d.ErrConflict},
+		{"identity mismatch", 200, "changed", 0, d.ErrMalformedResponse},
+		{"accepted POST", 200, "tenant", 202, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls testx.SafeSlice[string]
+			server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := r.Method + " " + r.URL.Path
+				calls.Append(call)
+				switch call {
+				case "GET /v2/process-instances/101":
+					if tc.getStatus != http.StatusOK {
+						http.Error(w, "precheck conflict", tc.getStatus)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(w, `{"processInstanceKey":"101","processDefinitionKey":"10","tenantId":%q,"state":"ACTIVE"}`, tc.tenant)
+				case "POST /v2/process-instances/101/cancellation":
+					if tc.postStatus == http.StatusConflict {
+						http.Error(w, "cancellation response detail", tc.postStatus)
+						return
+					}
+					w.WriteHeader(http.StatusAccepted)
+				default:
+					t.Errorf("unexpected request %s", call)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			cfg := testConfig()
+			cfg.APIs.Camunda.BaseURL = server.URL + "/v2"
+			svc, err := v810.New(cfg, server.Client(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			require.NoError(t, err)
+			resp, _, err := svc.CancelProcessInstance(t.Context(), "101", services.WithNoWait(), func(cfg *services.CallCfg) {
+				cfg.PurgeCancellationRoots = map[string]d.ProcessInstance{"101": {Key: "101", ProcessDefinitionKey: "10", TenantId: "tenant"}}
+			})
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantErr == nil, resp.Ok)
+			require.Equal(t, tc.postStatus != 0, resp.PostAttempted)
+			require.Equal(t, tc.postStatus, resp.StatusCode)
+			wantCalls := []string{"GET /v2/process-instances/101"}
+			if tc.postStatus != 0 {
+				wantCalls = append(wantCalls, "POST /v2/process-instances/101/cancellation")
+			}
+			require.Equal(t, wantCalls, calls.Snapshot())
+			var provenance *common.PurgeRootCancellationRequestFailure
+			require.Equal(t, tc.postStatus == http.StatusConflict, errors.As(err, &provenance))
+			if tc.postStatus == http.StatusConflict {
+				require.Equal(t, "101", provenance.RootKey)
+				require.Equal(t, http.StatusConflict, provenance.StatusCode)
+				require.ErrorContains(t, err, "cancellation response detail")
+			}
+			if tc.wantErr == d.ErrConflict {
+				_, _, status, _ := httpc.FailureDetails(err)
+				require.Equal(t, http.StatusConflict, status)
 			}
 		})
 	}

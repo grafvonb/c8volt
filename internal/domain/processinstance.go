@@ -366,10 +366,13 @@ type ProcessInstanceSearchTotalStep struct {
 // owning traversal, local filtering, or exact-total decisions.
 type ProcessInstanceSearchTotalVisitor func(ProcessInstanceSearchTotalStep) error
 
+// CancelResponse separates approved-root request attempts from synthetic precheck success.
 type CancelResponse struct {
-	Ok         bool
-	StatusCode int
-	Status     string
+	// PostAttempted is populated for approved purge roots, even if the request fails.
+	PostAttempted bool
+	Ok            bool
+	StatusCode    int
+	Status        string
 }
 
 // DeleteResponse preserves submission evidence separately from confirmed deletion.
