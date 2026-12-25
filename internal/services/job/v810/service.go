@@ -17,6 +17,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/httpc"
+	"github.com/grafvonb/c8volt/internal/services/job/completion"
 	"github.com/grafvonb/c8volt/internal/services/job/waiter"
 )
 
@@ -212,11 +213,16 @@ func (s *Service) SearchJobsPages(ctx context.Context, query d.JobSearchQuery, v
 // Unsupported or contradictory continuation fails explicitly instead of claiming exhaustion.
 // Scoped searches also require the wire total to distinguish zero from missing metadata.
 func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pageReq d.JobPageRequest, opts ...services.CallOption) (d.JobSearchPage, error) {
-	_ = services.ApplyCallOptions(opts)
+	cfg := services.ApplyCallOptions(opts)
 
 	tenant := common.EffectiveTenant(s.cfg)
-	if scope := query.CompiledScope; scope != nil && scope.DiscoveryTenant != tenant {
-		return d.JobSearchPage{}, fmt.Errorf("%w: scoped job search tenant changed", d.ErrValidation)
+	if scope := query.CompiledScope; scope != nil {
+		if scope.Strategy == d.JobScopeNative {
+			tenant = completion.PurgeCancellationListenerSearchTenant(tenant, scope.Request, query.Kind, query.ListenerEventType, cfg)
+		}
+		if scope.DiscoveryTenant != tenant {
+			return d.JobSearchPage{}, fmt.Errorf("%w: scoped job search tenant changed", d.ErrValidation)
+		}
 	}
 	filter, err := newJobSearchFilter(query, tenant)
 	if err != nil {

@@ -136,7 +136,15 @@ func executeCandidate(ctx context.Context, b d.PreparedCompletionBatch, candidat
 		}
 		return out, err
 	}
-	if b.ScopeEvidence != nil && !scopedJobStillMatches(job, candidate, matcher) {
+	var matchesListener func(d.Job) bool
+	if b.ScopeEvidence.IsCancellationListenerSubset() {
+		matchesListener = func(observed d.Job) bool {
+			return Matches(observed, b.Selection, b.DiscoveryTenant) && scopedJobStillMatches(observed, candidate, matcher)
+		}
+		if !matchesListener(job) {
+			return rejectChangedListener(out)
+		}
+	} else if b.ScopeEvidence != nil && !scopedJobStillMatches(job, candidate, matcher) {
 		out.Reason = d.CompletionOutcomeScopeChanged
 		return out, outcomeError(out)
 	}
@@ -156,12 +164,11 @@ func executeCandidate(ctx context.Context, b d.PreparedCompletionBatch, candidat
 		out.Reason = d.CompletionOutcomePayloadIncompatible
 		return out, err
 	}
-	switch job.State {
-	case "CANCELED", "ERROR_THROWN":
+	if job.State == "CANCELED" || job.State == "ERROR_THROWN" {
 		out.Reason = d.CompletionOutcomeOtherTerminal
 		return out, outcomeError(out)
-	case "CREATED", "FAILED", "TIMED_OUT", "TIMEOUT_UPDATED", "RETRIES_UPDATED", "MIGRATED":
-	default:
+	}
+	if !isCompletionEligibleState(job.State) {
 		out.Reason = d.CompletionOutcomeUnsupportedState
 		return out, outcomeError(out)
 	}
@@ -192,7 +199,7 @@ func executeCandidate(ctx context.Context, b d.PreparedCompletionBatch, candidat
 	}
 	if needsReconciliation(out.Submission) {
 		var readErr error
-		out, readErr = reconcile(ctx, out, backoff, ports.Get, noWait, opts...)
+		out, readErr = reconcile(ctx, out, backoff, ports.Get, matchesListener, noWait, opts...)
 		if out.Disposition == d.CompletionDispositionCompleted {
 			return out, nil
 		}
@@ -202,6 +209,16 @@ func executeCandidate(ctx context.Context, b d.PreparedCompletionBatch, candidat
 		err = outcomeError(out)
 	}
 	return out, err
+}
+
+// isCompletionEligibleState recognizes states for which completion can be attempted.
+func isCompletionEligibleState(state string) bool {
+	switch state {
+	case "CREATED", "FAILED", "TIMED_OUT", "TIMEOUT_UPDATED", "RETRIES_UPDATED", "MIGRATED":
+		return true
+	default:
+		return false
+	}
 }
 
 // outcomeError classifies a known unsatisfied target without attributing completion to this invocation.

@@ -1922,6 +1922,8 @@ func TestCommandCapabilityForCommand_OpsPurgeOrphanProcessInstancesContract(t *t
 }
 
 // TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract verifies discovery metadata for the all-process-definitions purge command.
+// TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract checks the
+// purge's local controls and output surface without requiring force for ordinary runs.
 func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *testing.T) {
 	root := Root()
 	resetCommandTreeFlags(root)
@@ -1936,6 +1938,7 @@ func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *te
 	require.Equal(t, AutomationSupportFull, capability.AutomationSupport)
 	require.Contains(t, capability.AutomationNotes, "implicitly confirmed all-process-definitions purges")
 	require.Contains(t, capability.Aliases, "all-pds")
+	require.Contains(t, capability.Aliases, "apd")
 	require.NotContains(t, capability.Aliases, "purge-definitions")
 	require.NotContains(t, capability.Aliases, "delete-all")
 	require.Contains(t, capability.OutputModes, OutputModeContract{
@@ -2028,6 +2031,14 @@ func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *te
 		Description: "force cancellation of affected unfinished process instances before deleting process definitions",
 	})
 	require.Contains(t, capability.Flags, FlagContract{
+		Name:        "skip-listeners",
+		Type:        "bool",
+		Description: "complete CANCELING task listeners in the approved cancellation scope (requires --force)",
+	})
+	require.Nil(t, opsPurgeAllProcessDefinitionsCmd.InheritedFlags().Lookup("skip-listeners"))
+	require.NotContains(t, capability.OutputModes, OutputModeContract{Name: "keys-only", Supported: true})
+	require.NotContains(t, capability.OutputModes, OutputModeContract{Name: "keys-only", Supported: true, MachinePreferred: true})
+	require.Contains(t, capability.Flags, FlagContract{
 		Name:        "no-wait",
 		Type:        "bool",
 		Required:    false,
@@ -2064,6 +2075,11 @@ func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *te
 	require.Contains(t, paths, "ops purge all-process-definitions")
 	require.NotContains(t, paths, "ops purge purge-definitions")
 	require.NotContains(t, paths, "ops purge delete-all")
+	for _, other := range flattenCommandCapabilities(doc.Commands) {
+		if other.Path != capability.Path {
+			require.False(t, hasFlagContractNamed(other.Flags, "skip-listeners"), other.Path)
+		}
+	}
 }
 
 // TestCommandCapabilityForCommand_OpsPurgeProcessInstancesWithIncidentsContract verifies discovery metadata for the incident purge command.

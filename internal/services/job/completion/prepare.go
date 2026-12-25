@@ -254,6 +254,7 @@ func prepareExplicit(ctx context.Context, batch *d.PreparedCompletionBatch, port
 
 // prepareSearch advances by raw evidence and bounds empty cursor runs. Deduplication
 // occurs only after scope matching, and every unique match consumes the target cap.
+// Scoped proof retains conflicting observations for workflows that require stable identity and state.
 func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, scope *d.CompiledJobScope, facts map[string]d.JobCompletionScopeFacts, backoff config.BackoffConfig, ports ReadPorts, opts ...services.CallOption) error {
 	if ports.Search == nil {
 		return fmt.Errorf("%w: missing job search port", d.ErrUnsupported)
@@ -263,7 +264,7 @@ func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, scope 
 	query.ProcessScope, query.CompiledScope = nil, scope
 	matcher := common.NewJobProcessScopeMatcher(scope)
 	request := d.JobPageRequest{Size: batch.Selection.BatchSize}
-	seen, cursors := map[string]bool{}, map[string]bool{}
+	seen, cursors := map[string]int{}, map[string]bool{}
 	pageCtx := ctx
 	var cancelAmbiguity context.CancelFunc
 	defer func() {
@@ -279,6 +280,9 @@ func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, scope 
 			return err
 		}
 		page, err := ports.Search(pageCtx, query, request, opts...)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if pageCtx.Err() != nil {
 			return fmt.Errorf("%w: incomplete job search: %w", d.ErrMalformedResponse, pageCtx.Err())
 		}
@@ -347,7 +351,15 @@ func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, scope 
 				}
 				job.Key = key
 			}
-			if seen[job.Key] {
+			if first, duplicate := seen[job.Key]; duplicate {
+				if scope != nil {
+					prior := batch.Candidates[first]
+					if !matchesFrozenOwner(job, prior) || prior.State != job.State {
+						fact := facts[job.Key]
+						fact.ConflictingObservations = true
+						facts[job.Key] = fact
+					}
+				}
 				continue
 			}
 			if scope != nil {
@@ -361,7 +373,7 @@ func prepareSearch(ctx context.Context, batch *d.PreparedCompletionBatch, scope 
 			if err = appendCandidate(batch, job); err != nil {
 				return err
 			}
-			seen[job.Key] = true
+			seen[job.Key] = len(batch.Candidates) - 1
 			if batch.Selection.Limit > 0 && len(batch.Candidates) >= int(batch.Selection.Limit) {
 				batch.Limited = true
 				batch.CompletionReason = d.CompletionReasonLimitReached

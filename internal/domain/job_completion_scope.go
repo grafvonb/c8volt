@@ -13,21 +13,23 @@ import (
 // JobCompletionScopeEvidence carries immutable discovery evidence across the in-memory
 // facade boundary. Neither selection edits nor JSON can manufacture this attachment.
 type JobCompletionScopeEvidence struct {
-	scope      *CompiledJobScope
-	selection  CompletionSelection
-	candidates []CompletionCandidate
-	facts      map[string]JobCompletionScopeFacts
-	pages      int64
-	observed   int64
-	limited    bool
-	reason     CompletionReason
+	scope                      *CompiledJobScope
+	selection                  CompletionSelection
+	candidates                 []CompletionCandidate
+	facts                      map[string]JobCompletionScopeFacts
+	pages                      int64
+	observed                   int64
+	limited                    bool
+	reason                     CompletionReason
+	cancellationListenerSubset bool
 }
 
 // JobCompletionScopeFacts are the private native observations for a selected job.
 type JobCompletionScopeFacts struct {
-	Owner         string
-	DefinitionID  *string
-	DefinitionKey *string
+	Owner                   string
+	DefinitionID            *string
+	DefinitionKey           *string
+	ConflictingObservations bool
 }
 
 // NewJobCompletionScopeEvidence detaches resolved criteria and exact prepared membership.
@@ -50,9 +52,23 @@ func NewJobCompletionScopeEvidence(scope *CompiledJobScope, batch PreparedComple
 	return e
 }
 
-// MatchesBatch rejects changes to the approved selection and traversal evidence.
+// NewCancellationListenerSubsetEvidence attaches detached evidence for a narrowed listener batch.
+// The executor uses this marker to require listener identity on reconciliation reads.
+func NewCancellationListenerSubsetEvidence(scope *CompiledJobScope, batch PreparedCompletionBatch, facts map[string]JobCompletionScopeFacts) *JobCompletionScopeEvidence {
+	e := NewJobCompletionScopeEvidence(scope, batch, facts)
+	e.cancellationListenerSubset = true
+	return e
+}
+
+// IsCancellationListenerSubset distinguishes a derived execution batch from a full search.
+func (e *JobCompletionScopeEvidence) IsCancellationListenerSubset() bool {
+	return e != nil && e.cancellationListenerSubset
+}
+
+// MatchesBatch rejects changes to the approved selection, traversal evidence and listener payload.
 func (e *JobCompletionScopeEvidence) MatchesBatch(batch PreparedCompletionBatch) bool {
 	return e != nil && e.scope != nil && e.scope.DiscoveryTenant == batch.DiscoveryTenant &&
+		(!e.cancellationListenerSubset || (batch.Variables == nil && batch.SetBusinessID == nil)) &&
 		e.pages == batch.PageCount && e.observed == batch.ObservedCount && e.limited == batch.Limited &&
 		e.reason == batch.CompletionReason && reflect.DeepEqual(e.selection, batch.Selection) &&
 		reflect.DeepEqual(e.candidates, batch.Candidates)
@@ -102,8 +118,10 @@ func (e *JobCompletionScopeEvidence) Clone() *JobCompletionScopeEvidence {
 	if e == nil {
 		return nil
 	}
-	return NewJobCompletionScopeEvidence(e.scope, PreparedCompletionBatch{
+	out := NewJobCompletionScopeEvidence(e.scope, PreparedCompletionBatch{
 		Selection: e.selection, Candidates: e.candidates, PageCount: e.pages,
 		ObservedCount: e.observed, Limited: e.limited, CompletionReason: e.reason,
 	}, e.facts)
+	out.cancellationListenerSubset = e.cancellationListenerSubset
+	return out
 }

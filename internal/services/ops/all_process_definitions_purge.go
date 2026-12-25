@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/grafvonb/c8volt/consts"
@@ -20,9 +21,10 @@ import (
 
 const allProcessDefinitionsPurgeReportSchemaVersion = "ops.all-process-definitions.v1"
 
-// PurgeAllProcessDefinitions prepares the all-process-definitions purge workflow result shape.
+// PurgeAllProcessDefinitions plans or executes the selected process-definition purge workflow.
 func (s *Service) PurgeAllProcessDefinitions(ctx context.Context, request d.AllProcessDefinitionsPurgeRequest, opts ...services.CallOption) (d.AllProcessDefinitionsPurgeResult, error) {
-	request = withAllProcessDefinitionsPurgeOptionControls(request, opts...)
+	cfg := services.ApplyCallOptions(opts)
+	request = withAllProcessDefinitionsPurgeOptionControls(request, cfg)
 	if request.StartedAt.IsZero() {
 		request.StartedAt = time.Now().UTC()
 	}
@@ -41,6 +43,10 @@ func (s *Service) PurgeAllProcessDefinitions(ctx context.Context, request d.AllP
 		result.DeletePlan.Status = d.OpsWorkflowStepStatusSkipped
 		result.Deletion.Status = d.OpsWorkflowStepStatusSkipped
 		return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, err)
+	}
+
+	if request.SkipListeners || request.ApprovedPlan != nil {
+		return s.purgeAllProcessDefinitionsWithListeners(ctx, result, cfg, opts...)
 	}
 
 	discovery, err := allProcessDefinitionsPurgeDiscovery(ctx, s.pdAPI, request, opts...)
@@ -118,14 +124,114 @@ func (s *Service) PurgeAllProcessDefinitions(ctx context.Context, request d.AllP
 	return finishAllProcessDefinitionsPurgeResult(result, allProcessDefinitionsPurgeDeletionOutcomeForResponses(reports), nil)
 }
 
+// executePurgeListenerScope gates deletion on fresh observations of the
+// approved scope and retains dispatch evidence even when a later step fails.
+func (s *Service) executePurgeListenerScope(ctx context.Context, result d.AllProcessDefinitionsPurgeResult, scope d.AllProcessDefinitionsPurgeScope, opts ...services.CallOption) (d.AllProcessDefinitionsPurgeResult, error) {
+	request := result.Request
+	definitions := scope.DeletePlan.Items
+	if capability, ok := s.resourceAPI.(pdsvc.ResourceDeleteCapabilityAPI); !ok || !capability.SupportsProcessDefinitionHistoryDeletion() {
+		err := fmt.Errorf("%w: cancellation listener purge requires resource support for full process-definition history deletion", d.ErrUnsupported)
+		result.Listeners.Status, result.Listeners.Blocker = d.OpsWorkflowStepStatusBlocked, "history_capability"
+		return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, err)
+	}
+
+	families := scope.Families
+	if len(families) > 0 {
+		// The coordinator checks scoped job availability before it submits roots.
+		evidence, err := s.coordinatePurgeCancellationListeners(ctx, scope, request, opts...)
+		result.Listeners = &evidence.report
+		if err != nil {
+			return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, err)
+		}
+		families = evidence.families
+	} else {
+		reportPurgeListenerStage(request.Progress, d.OpsStageProgress{Phase: "drain process instances"})
+		unfinished, err := pdsvc.CountCurrentUnfinishedProcessInstancesForDefinitions(ctx, s.pdAPI, definitions, purgeListenerStageOptions(scope, request, false, opts)...)
+		if err == nil && unfinished > 0 {
+			err = fmt.Errorf("%w: %d unfinished process instance(s) appeared outside the approved cancellation scope", d.ErrPrecondition, unfinished)
+		}
+		if err != nil {
+			result.Listeners.Status, result.Listeners.Blocker = d.OpsWorkflowStepStatusBlocked, "definition_drain"
+			return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, err)
+		}
+	}
+	// The coordinator's child deadline ends at the drain check. Confirmation
+	// uses the caller context, with the original wait choice for both deletions.
+	if err := ctx.Err(); err != nil {
+		return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, err)
+	}
+	deleteOpts := purgeListenerStageOptions(scope, request, request.NoWait, opts)
+	if len(families) > 0 {
+		history, err := pisvc.ExecuteProcessInstanceStoppedHistoryDeletion(ctx, s.piAPI, families, request.Workers, deleteOpts...)
+		result.Deletion.HistoryStarted = len(history.Members) > 0
+		switch {
+		case err != nil:
+			result.Deletion.HistoryStatus = d.OpsWorkflowStepStatusFailed
+			result.Deletion.Errors = deletionErrors(err)
+			return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, fmt.Errorf("delete approved process-instance history: %w", err))
+		case result.Deletion.HistoryStarted:
+			result.Deletion.HistoryStatus = d.OpsWorkflowStepStatusConfirmed
+			if request.NoWait {
+				result.Deletion.HistoryStatus = d.OpsWorkflowStepStatusSubmitted
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeFailed, err)
+	}
+	reports, err := pdsvc.DeleteProcessDefinitionResources(ctx, s.resourceAPI, s.pdAPI, s.log, definitions, request.Workers, deleteOpts...)
+	if err == nil {
+		err = ctx.Err()
+	}
+	return finishPurgeListenerDefinitionDeletion(result, reports, len(definitions), err)
+}
+
+// finishPurgeListenerDefinitionDeletion preserves acceptance and confirmation
+// separately and omits the zero-value slots of workers that never dispatched.
+func finishPurgeListenerDefinitionDeletion(result d.AllProcessDefinitionsPurgeResult, reports []d.ResourceDeleteResponse, expected int, err error) (d.AllProcessDefinitionsPurgeResult, error) {
+	successful := 0
+	for _, report := range reports {
+		if report.Key == "" {
+			continue
+		}
+		report.Ok = report.Ok && !report.ConfirmationFailed
+		result.Deletion.Items = append(result.Deletion.Items, report)
+		result.Deletion.SubmittedProcessDefinitionKeys = append(result.Deletion.SubmittedProcessDefinitionKeys, report.Key)
+		if report.Ok {
+			successful++
+		}
+	}
+	result.Deletion.Submitted = len(result.Deletion.Items) > 0
+	if err == nil && successful != expected {
+		err = fmt.Errorf("%w: definition deletion did not complete for every approved key", d.ErrPrecondition)
+	}
+	if err != nil {
+		result.Deletion.Status = d.OpsWorkflowStepStatusFailed
+		result.Deletion.Errors = deletionErrors(err)
+		outcome := d.AllProcessDefinitionsPurgeOutcomeFailed
+		if successful > 0 {
+			outcome = d.AllProcessDefinitionsPurgeOutcomePartiallyFailed
+		}
+		return finishAllProcessDefinitionsPurgeResult(result, outcome, fmt.Errorf("delete approved process definitions: %w", err))
+	}
+	result.Deletion.Status = deletionStatusForResourceDeleteResponses(result.Deletion.Items, result.Request.NoWait, nil)
+	result.Deletion.Confirmed = !result.Request.NoWait
+	return finishAllProcessDefinitionsPurgeResult(result, d.AllProcessDefinitionsPurgeOutcomeDeleted, nil)
+}
+
 // buildAllProcessDefinitionsPurgeDeletePlan adapts frozen process-definition candidates into the shared delete-pd preflight.
 func buildAllProcessDefinitionsPurgeDeletePlan(ctx context.Context, pdAPI pdsvc.API, piAPI pisvc.API, log *slog.Logger, discovery d.ProcessDefinitionDiscoveryResult, wantedWorkers int, requiresConfirmation bool, force bool, opts ...services.CallOption) (d.AllProcessDefinitionsPurgeDeletePlan, error) {
-	candidates := discovery.CandidateProcessDefinitionKeys.Unique()
 	planOpts := append([]services.CallOption{}, opts...)
 	if force {
 		planOpts = append(planOpts, services.WithForce())
 	}
-	preview, err := pdsvc.PreviewDeleteProcessDefinitionsWithWorkers(ctx, pdAPI, piAPI, log, candidates, wantedWorkers, planOpts...)
+	preview, err := pdsvc.PreviewDeleteProcessDefinitionsWithWorkers(ctx, pdAPI, piAPI, log, discovery.CandidateProcessDefinitionKeys, wantedWorkers, planOpts...)
+	return newAllProcessDefinitionsPurgeDeletePlan(discovery, preview, requiresConfirmation, force, err), err
+}
+
+// newAllProcessDefinitionsPurgeDeletePlan shapes force-impact observations for both purge paths.
+func newAllProcessDefinitionsPurgeDeletePlan(discovery d.ProcessDefinitionDiscoveryResult, preview d.DeleteProcessDefinitionPlan, requiresConfirmation, force bool, err error) d.AllProcessDefinitionsPurgeDeletePlan {
+	candidates := discovery.CandidateProcessDefinitionKeys.Unique()
 	plan := d.AllProcessDefinitionsPurgeDeletePlan{
 		Status:                                  d.OpsWorkflowStepStatusPlanned,
 		CandidateProcessDefinitionKeys:          candidates,
@@ -143,7 +249,7 @@ func buildAllProcessDefinitionsPurgeDeletePlan(ctx context.Context, pdAPI pdsvc.
 		plan.SuspendedCountSupported = plan.SuspendedCountSupported && item.SuspendedCountSupported
 	}
 	plan.RequiresForce = !force && plan.UnfinishedProcessInstanceCount > 0
-	return plan, err
+	return plan
 }
 
 // activeProcessInstanceCountForProcessDefinitionPlan preserves the active-only display total.
@@ -240,6 +346,11 @@ func discoverAllProcessDefinitionsPurgeCandidates(ctx context.Context, api pdsvc
 	if err != nil {
 		return d.ProcessDefinitionDiscoveryResult{}, err
 	}
+	return newAllProcessDefinitionsPurgeDiscovery(request, definitions, status), nil
+}
+
+// newAllProcessDefinitionsPurgeDiscovery freezes observed definitions in first-seen order.
+func newAllProcessDefinitionsPurgeDiscovery(request d.AllProcessDefinitionsPurgeRequest, definitions []d.ProcessDefinition, status d.DiscoveryScopeStatus) d.ProcessDefinitionDiscoveryResult {
 	discovery := d.ProcessDefinitionDiscoveryResult{
 		DiscoveryScopeStatus: status,
 		Status:               d.OpsWorkflowStepStatusPlanned,
@@ -265,7 +376,7 @@ func discoverAllProcessDefinitionsPurgeCandidates(ctx context.Context, api pdsvc
 	discovery.CandidateProcessDefinitionCount = len(discovery.CandidateProcessDefinitionKeys)
 	discovery.CandidatesFrozen = discovery.CandidateProcessDefinitionCount
 	discovery.Notices = allProcessDefinitionsPurgeDiscoveryNotices(discovery)
-	return discovery, nil
+	return discovery
 }
 
 // searchAllProcessDefinitionsPurgeCandidates mirrors get-pd key/latest/all-version branching with paged search.
@@ -511,8 +622,11 @@ func allProcessDefinitionsPurgeDiscoveryNotices(discovery d.ProcessDefinitionDis
 	return notices
 }
 
-func withAllProcessDefinitionsPurgeOptionControls(request d.AllProcessDefinitionsPurgeRequest, opts ...services.CallOption) d.AllProcessDefinitionsPurgeRequest {
-	cfg := services.ApplyCallOptions(opts)
+// withAllProcessDefinitionsPurgeOptionControls records effective controls in the result.
+func withAllProcessDefinitionsPurgeOptionControls(request d.AllProcessDefinitionsPurgeRequest, cfg *services.CallCfg) d.AllProcessDefinitionsPurgeRequest {
+	if request.SkipListeners {
+		request.DryRun = request.DryRun || cfg.DryRun
+	}
 	request.NoWait = request.NoWait || cfg.NoWait
 	request.Force = request.Force || cfg.Force
 	request.FailFast = request.FailFast || cfg.FailFast
@@ -546,6 +660,7 @@ func validateAllProcessDefinitionsPurgeSupportedVersion(version toolx.CamundaVer
 	return nil
 }
 
+// newAllProcessDefinitionsPurgeResult records the caller controls before any planning stage.
 func newAllProcessDefinitionsPurgeResult(request d.AllProcessDefinitionsPurgeRequest) d.AllProcessDefinitionsPurgeResult {
 	return d.AllProcessDefinitionsPurgeResult{
 		Request: request,
@@ -554,6 +669,7 @@ func newAllProcessDefinitionsPurgeResult(request d.AllProcessDefinitionsPurgeReq
 			CommandName:      request.CommandName,
 			StartedAt:        request.StartedAt,
 			DryRun:           request.DryRun,
+			SkipListeners:    request.SkipListeners,
 			AutoConfirm:      request.AutoConfirm,
 			Automation:       request.Automation,
 			NoWait:           request.NoWait,
@@ -567,6 +683,7 @@ func newAllProcessDefinitionsPurgeResult(request d.AllProcessDefinitionsPurgeReq
 	}
 }
 
+// finishAllProcessDefinitionsPurgeResult retains partial evidence and the original workflow error.
 func finishAllProcessDefinitionsPurgeResult(result d.AllProcessDefinitionsPurgeResult, outcome d.AllProcessDefinitionsPurgeOutcome, err error) (d.AllProcessDefinitionsPurgeResult, error) {
 	finished := time.Now().UTC()
 	result.Outcome = outcome
@@ -578,6 +695,10 @@ func finishAllProcessDefinitionsPurgeResult(result d.AllProcessDefinitionsPurgeR
 	result.Report.Discovery = result.Discovery
 	result.Report.DeletePlan = result.DeletePlan
 	result.Report.Deletion = result.Deletion
+	result.Report.Deletion.Items = slices.Clone(result.Deletion.Items)
+	result.Report.Deletion.SubmittedProcessDefinitionKeys = slices.Clone(result.Deletion.SubmittedProcessDefinitionKeys)
+	result.Report.Deletion.Errors = slices.Clone(result.Deletion.Errors)
+	result.Report.Listeners = result.Listeners.Clone()
 	result.Report.Errors = append([]string(nil), result.Errors...)
 	result.Report.Notices = append([]d.AllProcessDefinitionsPurgeWorkflowNotice(nil), result.Notices...)
 	if err != nil {

@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-34-g10e6378f-dirty`, commit `10e6378f`, built `2026-12-12T13:21:37Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-47-ge219147b-dirty`, commit `e219147b`, built `2026-12-25T10:56:21Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -178,6 +178,21 @@ These playbooks are a c8volt highlight for special operational cases: incident r
 | Remove orphan instances | `ops purge orphan-process-instances` | [Orphan purge](./ops/purge-orphan-process-instances/) |
 | Remove definitions and history | `ops purge all-process-definitions` | [Definition purge](./ops/purge-all-process-definitions/) |
 | Verify deployment and runtime | `ops execute smoke-test` | [Smoke test](./ops/execute-smoke-test/) |
+
+On Camunda 8.9 and 8.10, process-definition purge with `--force --skip-listeners`
+can complete pending `CANCELING` jobs of kind `TASK_LISTENER` on approved
+instances while cancellation is underway. This skips their handler logic.
+Preview the affected roots and instances before deciding. Cancellation can
+create listener jobs after the preview.
+
+```bash
+c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run
+```
+
+Before deletion, the approved instances must stop, a fresh complete scoped
+search must find no pending cancellation listeners, and all targeted outcomes
+must be resolved. The selected definitions must also have no unfinished
+instances. Only explicit `--no-wait` skips deletion confirmation.
 
 ## Fast start
 

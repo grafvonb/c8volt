@@ -191,14 +191,7 @@ func (s *Service) GetProcessInstance(ctx context.Context, key string, opts ...se
 
 // GetDirectChildrenOfProcessInstance exhausts every child page, preserving partial observations on failure.
 func (s *Service) GetDirectChildrenOfProcessInstance(ctx context.Context, key string, opts ...services.CallOption) ([]d.ProcessInstance, error) {
-	_ = services.ApplyCallOptions(opts)
-	request := d.ProcessInstanceSearchRequest{Filter: d.ProcessInstanceFilter{ParentKey: key}, Page: d.ProcessInstancePageRequest{Size: 1000}}
-	items := make([]d.ProcessInstance, 0)
-	seen := make(map[string]struct{})
-	_, err := searchpaging.Walk(ctx, s, request, false, func(page d.ProcessInstancePage, _ int32) (d.ProcessInstanceSearchCompletion, error) {
-		items = append(items, searchpaging.DistinctItems(page.Items, seen)...)
-		return "", nil
-	}, opts...)
+	items, err := searchpaging.CollectChildren(ctx, s, key, opts...)
 	if err != nil {
 		return items, fmt.Errorf("search child process instances: %w", err)
 	}
@@ -520,13 +513,21 @@ func endDateExistsFilter(filter d.ProcessInstanceFilter) *bool {
 func (s *Service) CancelProcessInstance(ctx context.Context, key string, opts ...services.CallOption) (d.CancelResponse, []d.ProcessInstance, error) {
 	cCfg := services.ApplyCallOptions(opts)
 	var pis []d.ProcessInstance
-	if !cCfg.NoStateCheck {
+	approvedRoot, rootApproved := cCfg.PurgeCancellationRoots[key]
+	if cCfg.PurgeCancellationRoots != nil && (!rootApproved || approvedRoot.ParentKey != "") {
+		return d.CancelResponse{}, nil, fmt.Errorf("%w: process instance is outside approved purge roots", d.ErrPrecondition)
+	}
+	if !cCfg.NoStateCheck || rootApproved {
 		s.log.Debug(fmt.Sprintf("pi %s cancel precheck; loading state and parent", key))
 		st, pi, err := s.GetProcessInstanceStateByKey(ctx, key, opts...)
 		if err != nil {
 			if errors.Is(err, d.ErrNotFound) {
 				st = d.StateAbsent
 			} else {
+				return d.CancelResponse{}, nil, err
+			}
+		} else if rootApproved {
+			if err := common.ValidatePurgeProcessInstanceObservation(approvedRoot, pi); err != nil {
 				return d.CancelResponse{}, nil, err
 			}
 		}
@@ -720,7 +721,9 @@ func (s *Service) DeleteProcessInstanceExact(ctx context.Context, key string, op
 				return d.DeleteResponse{MutationSubmitted: submitted}, err
 			}
 		} else {
-			logging.InfoIfVerbose(fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key), s.log, cCfg.Verbose)
+			if cCfg.Verbose {
+				s.infoProcessInstanceDetail(cCfg, fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key))
+			}
 			return d.DeleteResponse{StatusCode: http.StatusConflict}, nil
 		}
 	}

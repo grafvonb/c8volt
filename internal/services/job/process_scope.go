@@ -49,7 +49,9 @@ func (s *processScopedJobs) PrepareJobCompletionBatch(ctx context.Context, reque
 	if request.SetBusinessID != nil && s.version != toolx.V810 {
 		return d.PreparedCompletionBatch{}, fmt.Errorf("%w: business-ID assignment requires Camunda 8.10", d.ErrUnsupported)
 	}
-	return completion.Prepare(ctx, request, s.tenant, s.backoff, completion.ReadPorts{
+	selection := request.Selection
+	tenant := completion.PurgeCancellationListenerSearchTenant(s.tenant, selection.ProcessScope, selection.Filter.Kind, selection.Filter.ListenerEventType, services.ApplyCallOptions(opts))
+	return completion.Prepare(ctx, request, tenant, s.backoff, completion.ReadPorts{
 		Search: s.API.SearchJobsPage, ResolveScope: s.resolveJobProcessScope,
 	}, opts...)
 }
@@ -111,7 +113,8 @@ func compileJobProcessScope(query d.JobSearchQuery, tenant string, version toolx
 
 // resolveJobProcessScope keeps native scopes local and resolves a required upstream route once.
 func (s *processScopedJobs) resolveJobProcessScope(ctx context.Context, query d.JobSearchQuery, opts ...services.CallOption) (*d.CompiledJobScope, error) {
-	scope, err := compileJobProcessScope(query, s.tenant, s.version)
+	tenant := completion.PurgeCancellationListenerSearchTenant(s.tenant, query.ProcessScope, query.Kind, query.ListenerEventType, services.ApplyCallOptions(opts))
+	scope, err := compileJobProcessScope(query, tenant, s.version)
 	if err != nil || scope == nil || scope.Strategy == d.JobScopeNative {
 		return scope, err
 	}

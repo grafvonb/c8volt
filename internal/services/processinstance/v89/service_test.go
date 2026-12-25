@@ -1856,3 +1856,39 @@ func TestServiceCreateProcessInstanceBusinessID(t *testing.T) {
 		}
 	}
 }
+
+// TestPurgeSkipListenersChildPages proves strict v8.9 family traversal crosses a sparse page.
+func TestPurgeSkipListenersChildPages(t *testing.T) {
+	t.Parallel()
+	var calls int
+	svc := newTestService(t, testConfig(), &mockCamundaClient{
+		searchProcessInstancesWithResp: func(_ context.Context, _ string, body io.Reader, _ ...camundav89.RequestEditorFn) (*camundav89.SearchProcessInstancesResponse, error) {
+			calls++
+			payload := readBody(t, body)
+			require.Contains(t, payload, `"parentProcessInstanceKey":"101"`)
+			data := searchProcessInstancesResult{Page: camundav89.SearchQueryPageResponse{TotalItems: 2}}
+			switch calls {
+			case 1:
+				data.Items = []camundav89.ProcessInstanceResult{makeProcessInstanceResult("102", "ACTIVE", "101")}
+				data.Page.EndCursor = new(camundav89.EndCursor("first"))
+			case 2:
+				require.Contains(t, payload, `"after":"first"`)
+				data.Page.EndCursor = new(camundav89.EndCursor("sparse"))
+			case 3:
+				require.Contains(t, payload, `"after":"sparse"`)
+				data.Items = []camundav89.ProcessInstanceResult{makeProcessInstanceResult("103", "ACTIVE", "101")}
+			default:
+				t.Fatalf("unexpected child search %d", calls)
+			}
+			return searchResponse(t, http.StatusOK, data), nil
+		},
+	})
+	children, err := svc.GetDirectChildrenOfProcessInstance(context.Background(), "101", func(cfg *services.CallCfg) {
+		cfg.RequireExplicitProcessInstanceContinuation = true
+	})
+	require.NoError(t, err)
+	require.Equal(t, 3, calls)
+	require.Len(t, children, 2)
+	require.Equal(t, "102", children[0].Key)
+	require.Equal(t, "103", children[1].Key)
+}

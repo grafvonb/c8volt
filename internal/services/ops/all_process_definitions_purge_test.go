@@ -1350,6 +1350,9 @@ type stubResourceAPI struct {
 	delete func(context.Context, string, ...services.CallOption) (d.ResourceDeleteResponse, error)
 }
 
+// SupportsProcessDefinitionHistoryDeletion advertises the stub's supported delete path.
+func (s stubResourceAPI) SupportsProcessDefinitionHistoryDeletion() bool { return true }
+
 // SearchProcessDefinitionsPage delegates to the per-test process-definition page search callback.
 func (s stubProcessDefinitionAPI) SearchProcessDefinitionsPage(ctx context.Context, filter d.ProcessDefinitionFilter, page d.ProcessDefinitionPageRequest, opts ...services.CallOption) (d.ProcessDefinitionPage, error) {
 	if s.searchProcessDefinitionsPage != nil {
@@ -1471,6 +1474,93 @@ func TestPurgeAllProcessDefinitionsSuspendedSupport(t *testing.T) {
 			require.Equal(t, scenario == "supported zero", got.DeletePlan.SuspendedCountSupported)
 			require.Zero(t, got.DeletePlan.UnfinishedProcessInstanceCount)
 			require.False(t, got.DeletePlan.RequiresForce)
+		})
+	}
+}
+
+// TestPurgeSkipListenersControls ensures invalid combinations never discover or mutate scope.
+func TestPurgeSkipListenersControls(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		request d.AllProcessDefinitionsPurgeRequest
+		options []services.CallOption
+		want    error
+	}{
+		{name: "preview requires force", request: d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, DryRun: true}, want: d.ErrValidation},
+		{name: "state check required", request: d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, Force: true, DryRun: true}, options: []services.CallOption{services.WithNoStateCheck()}, want: d.ErrValidation},
+		{name: "keys are not approval", request: d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, Force: true, DryRun: true, DiscoveredCandidateProcessDefinitionKeys: []string{}}, want: d.ErrValidation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := NewWithProcessDefinitionPurge(stubProcessInstanceAPI{}, nil, stubProcessDefinitionAPI{}, stubResourceAPI{})
+			result, err := api.PurgeAllProcessDefinitions(context.Background(), tc.request, tc.options...)
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, result.ApprovedPlan)
+			require.True(t, result.Report.SkipListeners)
+			require.Equal(t, d.AllProcessDefinitionsPurgeOutcomeFailed, result.Outcome)
+			require.False(t, result.Deletion.Submitted)
+		})
+	}
+}
+
+// TestPurgeSkipListenersDefinitionDispatch verifies fail-fast reports only
+// dispatched keys and stage interruption has no submission evidence.
+func TestPurgeSkipListenersDefinitionDispatch(t *testing.T) {
+	t.Parallel()
+	for _, interrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interrupt=%t", interrupt), func(t *testing.T) {
+			keys := typex.Keys{"20", "30", "40"}
+			tenant := "<default>"
+			pd := stubProcessDefinitionAPI{
+				searchProcessDefinitionsPage: func(_ context.Context, _ d.ProcessDefinitionFilter, req d.ProcessDefinitionPageRequest, _ ...services.CallOption) (d.ProcessDefinitionPage, error) {
+					return d.ProcessDefinitionPage{Request: req, OverflowState: d.ProcessInstanceOverflowStateNoMore,
+						Items: []d.ProcessDefinition{{Key: "20", TenantId: tenant}, {Key: "30", TenantId: tenant}, {Key: "40", TenantId: tenant}}}, nil
+				},
+				getProcessDefinition: func(_ context.Context, key string, _ ...services.CallOption) (d.ProcessDefinition, error) {
+					return d.ProcessDefinition{Key: key, TenantId: tenant, Statistics: &d.ProcessDefinitionStatistics{}}, nil
+				},
+			}
+			var dispatched typex.Keys
+			resource := stubResourceAPI{delete: func(_ context.Context, key string, _ ...services.CallOption) (d.ResourceDeleteResponse, error) {
+				dispatched = append(dispatched, key)
+				if key == "30" {
+					return d.ResourceDeleteResponse{}, d.ErrForbidden
+				}
+				return d.ResourceDeleteResponse{Ok: true, StatusCode: http.StatusAccepted}, nil
+			}}
+			api := NewWithProcessDefinitionPurge(stubProcessInstanceAPI{}, nil, pd, resource)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result, err := api.PurgeAllProcessDefinitions(ctx, d.AllProcessDefinitionsPurgeRequest{
+				SkipListeners: true, Force: true, NoWait: true, FailFast: true, Workers: 1,
+				Progress: func(event d.OpsProgressEvent) {
+					if interrupt && event.Stage != nil && event.Stage.Phase == "delete process definitions" {
+						cancel()
+					}
+				},
+			})
+			require.Equal(t, keys, result.DeletePlan.CandidateProcessDefinitionKeys)
+			require.Equal(t, d.OpsWorkflowStepStatusSkipped, result.Listeners.Status)
+			require.False(t, result.Deletion.HistoryStarted)
+			require.False(t, result.Deletion.Confirmed)
+			require.Equal(t, result.Deletion, result.Report.Deletion)
+			if interrupt {
+				require.ErrorIs(t, err, context.Canceled)
+				require.Empty(t, dispatched)
+				require.Empty(t, result.Deletion.Items)
+				require.Empty(t, result.Deletion.SubmittedProcessDefinitionKeys)
+				require.False(t, result.Deletion.Submitted)
+				require.Equal(t, d.AllProcessDefinitionsPurgeOutcomeFailed, result.Outcome)
+				return
+			}
+			require.ErrorIs(t, err, d.ErrForbidden)
+			require.Equal(t, typex.Keys{"20", "30"}, dispatched)
+			require.Equal(t, dispatched, result.Deletion.SubmittedProcessDefinitionKeys)
+			require.True(t, result.Deletion.Submitted)
+			require.Equal(t, d.AllProcessDefinitionsPurgeOutcomePartiallyFailed, result.Outcome)
+			require.Len(t, result.Deletion.Items, 2)
+			require.Equal(t, "30", result.Deletion.Items[1].Key)
+			require.False(t, result.Deletion.Items[1].Ok)
 		})
 	}
 }

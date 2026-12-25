@@ -175,5 +175,5 @@
 
 ## Active Speckit Plan
 <!-- SPECKIT START -->
-- Active Speckit implementation plan: `specs/379-actionable-operational-errors/plan.md`
+- Active Speckit implementation plan: `specs/387-purge-skip-listeners/plan.md`
 <!-- SPECKIT END -->

@@ -266,6 +266,9 @@ func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
 			if scenario == "preview" {
 				args = append(args, "--dry-run")
 			}
+			if scenario == "accepted" {
+				args = append(args, "--skip-listeners=false")
+			}
 			var exchanges []testx.CmdTerminalExchange
 			prompt := "process-definition purge: 1 candidate process definition(s), 1 affected process instance(s) will be deleted.\nDo you want to proceed?"
 			if scenario == "confirm" || scenario == "abort" {
@@ -292,6 +295,9 @@ func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
 			var envelope map[string]any
 			require.NoError(t, decoder.Decode(&envelope))
 			require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
+			payload := requireJSONObject(t, envelope["payload"])
+			require.NotContains(t, requireJSONObject(t, payload["request"]), "skipListeners")
+			require.NotContains(t, payload, "listeners")
 			require.NotContains(t, stderr, "body-only-secret")
 			require.NotContains(t, stderr, "private.invalid")
 			require.NotContains(t, stderr, "POST")
@@ -307,7 +313,6 @@ func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
 				require.Zero(t, canceled.Load())
 				require.Zero(t, history.Load())
 				require.Zero(t, definitions.Load())
-				payload := requireJSONObject(t, envelope["payload"])
 				plan := requireJSONObject(t, payload["deletePlan"])
 				item := requireJSONObject(t, plan["items"].([]any)[0])
 				require.Equal(t, []any{"2251799813685321"}, item["unfinishedProcessInstanceKeys"])
@@ -462,6 +467,19 @@ func TestOpsPurgeAllProcessDefinitionsUnfinishedCommand(t *testing.T) {
 // TestOpsPurgeAllProcessDefinitionsEmptyTerminal verifies prompt-free completion
 // with real terminal stdin, one discovery request, and exact empty mode contracts.
 func TestOpsPurgeAllProcessDefinitionsEmptyTerminal(t *testing.T) {
+	testOpsPurgeAllProcessDefinitionsEmptyTerminal(t, false)
+}
+
+// TestPurgeSkipListenersEmptyTerminal keeps the authoritative empty preview
+// prompt-free and prevents it from triggering a second discovery or mutation.
+func TestPurgeSkipListenersEmptyTerminal(t *testing.T) {
+	testOpsPurgeAllProcessDefinitionsEmptyTerminal(t, true)
+}
+
+// testOpsPurgeAllProcessDefinitionsEmptyTerminal shares the empty output contract
+// between ordinary and listener-aware purge.
+func testOpsPurgeAllProcessDefinitionsEmptyTerminal(t *testing.T, skipListeners bool) {
+	t.Helper()
 	for _, dry := range []bool{false, true} {
 		for _, flags := range [][]string{nil, {"--json"}, {"--keys-only"}, {"--quiet"}, {"--quiet", "--json"}, {"--quiet", "--keys-only"}, {"--auto-confirm", "--no-wait"}, {"--automation", "--json", "--no-wait"}} {
 			t.Run(fmt.Sprint(dry)+strings.Join(flags, " "), func(t *testing.T) {
@@ -478,6 +496,9 @@ func TestOpsPurgeAllProcessDefinitionsEmptyTerminal(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 				args := []string{"--config", definitionDeleteLogConfig(t, srv.URL, "plain-time", false), "ops", "purge", "all-process-definitions", "--force"}
+				if skipListeners {
+					args = append(args, "--skip-listeners")
+				}
 				args = append(args, flags...)
 				if dry {
 					args = append(args, "--dry-run")
@@ -497,6 +518,13 @@ func TestOpsPurgeAllProcessDefinitionsEmptyTerminal(t *testing.T) {
 					require.Equal(t, "planned", payload["outcome"])
 					require.NotContains(t, requireJSONObject(t, payload["deletion"]), "submitted")
 					require.NotContains(t, requireJSONObject(t, payload["deletePlan"]), "suspendedCountSupported")
+					if skipListeners {
+						listeners := requireJSONObject(t, payload["listeners"])
+						require.Equal(t, "skipped", listeners["status"])
+						require.Zero(t, listeners["rootCount"])
+						require.Zero(t, listeners["instanceCount"])
+						require.NotContains(t, listeners, "items")
+					}
 				} else {
 					require.Empty(t, stdout)
 				}

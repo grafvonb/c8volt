@@ -72,3 +72,65 @@ func TestProcessInstanceBusinessIDConversion(t *testing.T) {
 		require.Equal(t, value, plan.RequiresCancelBeforeDelete[0].BusinessId)
 	}
 }
+
+// TestPurgeSkipListenersConversion detaches nested display and approval data and keeps approval off the wire.
+func TestPurgeSkipListenersConversion(t *testing.T) {
+	t.Parallel()
+	count := int64(3)
+	item := d.DeleteProcessDefinitionPlanItem{Key: "10", UnfinishedProcessInstanceKeys: []string{"101"}, CancellationPlan: d.DryRunPIKeyExpansion{
+		Collected: []string{"101", "102"}, TenantEvidence: d.TenantEvidence{ResolvedTenantIDs: []string{"test"}},
+	}}
+	definition := d.ProcessDefinition{Key: "10", Statistics: &d.ProcessDefinitionStatistics{Unfinished: &count}}
+	scope := d.AllProcessDefinitionsPurgeScope{
+		Discovery:  d.ProcessDefinitionDiscoveryResult{CandidateProcessDefinitions: []d.ProcessDefinition{definition}},
+		DeletePlan: d.AllProcessDefinitionsPurgeDeletePlan{Items: []d.DeleteProcessDefinitionPlanItem{item}},
+		Families:   []d.ProcessInstanceMutationFamily{{RootKey: "101", Keys: []string{"101", "102"}, Items: []d.ProcessInstance{{Key: "101"}, {Key: "102", ParentKey: "101"}}}},
+	}
+	approval := d.NewAllProcessDefinitionsPurgeApproval(scope)
+	report := &d.PurgeListenerReport{Status: d.OpsWorkflowStepStatusBlocked, Items: []d.PurgeListenerOutcome{
+		{JobKey: "701", ProcessInstanceKey: "101", Submission: d.CompletionSubmissionAccepted, Observation: d.CompletionObservationCompleted},
+	}}
+	domainResult := d.AllProcessDefinitionsPurgeResult{
+		Request:      d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, ApprovedPlan: approval},
+		ApprovedPlan: approval, Discovery: scope.Discovery, DeletePlan: scope.DeletePlan, Listeners: report,
+		Report:   d.AllProcessDefinitionsPurgeReport{SkipListeners: true, Listeners: report, DeletePlan: scope.DeletePlan},
+		Deletion: d.AllProcessDefinitionsPurgeDeletionResult{HistoryStarted: true, HistoryStatus: d.OpsWorkflowStepStatusFailed},
+	}
+	public := fromDomainAllProcessDefinitionsPurgeResult(domainResult)
+	report.Items[0].JobKey = "999"
+	scope.DeletePlan.Items[0].UnfinishedProcessInstanceKeys[0] = "999"
+	scope.Families[0].Keys[0] = "999"
+	count = 9
+	require.Equal(t, "701", public.Listeners.Items[0].JobKey)
+	public.Listeners.Items[0].JobKey = "801"
+	public.DeletePlan.Items[0].CancellationPlan.Collected[0] = "801"
+	require.Equal(t, "701", public.Report.Listeners.Items[0].JobKey)
+	require.Equal(t, "101", public.Report.DeletePlan.Items[0].CancellationPlan.Collected[0])
+	require.Equal(t, "101", scope.DeletePlan.Items[0].CancellationPlan.Collected[0])
+	require.NotSame(t, approval, public.ApprovedPlan.evidence)
+	roundTripApproval := toDomainAllProcessDefinitionsPurgeRequest(public.Request).ApprovedPlan
+	require.NotSame(t, public.Request.ApprovedPlan.evidence, roundTripApproval)
+	detached, ok := roundTripApproval.Scope()
+	require.True(t, ok)
+	require.Equal(t, []string{"101"}, detached.DeletePlan.Items[0].UnfinishedProcessInstanceKeys)
+	require.Equal(t, []string{"101", "102"}, []string(detached.Families[0].Keys))
+	require.EqualValues(t, 3, *detached.Discovery.CandidateProcessDefinitions[0].Statistics.Unfinished)
+	raw, err := json.Marshal(public)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"skipListeners":true`)
+	require.Contains(t, string(raw), `"historyStarted":true`)
+	require.Contains(t, string(raw), `"historyStatus":"failed"`)
+	require.Contains(t, string(raw), `"submission":"accepted","observation":"completed"`)
+	require.NotContains(t, string(raw), "ApprovedPlan")
+	require.NotContains(t, string(raw), "approvedPlan")
+	var decoded AllProcessDefinitionsPurgeResult
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Nil(t, decoded.ApprovedPlan)
+	require.Nil(t, decoded.Request.ApprovedPlan)
+	require.Equal(t, public.Listeners, decoded.Listeners)
+	old, err := json.Marshal(fromDomainAllProcessDefinitionsPurgeResult(d.AllProcessDefinitionsPurgeResult{}))
+	require.NoError(t, err)
+	for _, field := range []string{"skipListeners", "listeners", "historyStarted", "historyStatus", "approvedPlan"} {
+		require.NotContains(t, string(old), field)
+	}
+}

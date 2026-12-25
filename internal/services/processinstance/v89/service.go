@@ -19,6 +19,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/httpc"
+	"github.com/grafvonb/c8volt/internal/services/processinstance/searchpaging"
 	pitraversal "github.com/grafvonb/c8volt/internal/services/processinstance/traversal"
 	"github.com/grafvonb/c8volt/internal/services/processinstance/waiter"
 	"github.com/grafvonb/c8volt/internal/services/processinstance/walker"
@@ -174,8 +175,15 @@ func (s *Service) GetProcessInstance(ctx context.Context, key string, opts ...se
 	return fromProcessInstanceResult(*payload), nil
 }
 
+// GetDirectChildrenOfProcessInstance uses exhaustive child discovery when a caller needs frozen membership.
 func (s *Service) GetDirectChildrenOfProcessInstance(ctx context.Context, key string, opts ...services.CallOption) ([]d.ProcessInstance, error) {
-	_ = services.ApplyCallOptions(opts)
+	if services.ApplyCallOptions(opts).RequireExplicitProcessInstanceContinuation {
+		items, err := searchpaging.CollectChildren(ctx, s, key, opts...)
+		if err != nil {
+			return items, fmt.Errorf("search child process instances: %w", err)
+		}
+		return items, nil
+	}
 	resp, err := s.SearchForProcessInstances(ctx, d.ProcessInstanceFilter{ParentKey: key}, 1000, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("search child process instances: %w", err)
@@ -480,13 +488,21 @@ func endDateExistsFilter(filter d.ProcessInstanceFilter) *bool {
 func (s *Service) CancelProcessInstance(ctx context.Context, key string, opts ...services.CallOption) (d.CancelResponse, []d.ProcessInstance, error) {
 	cCfg := services.ApplyCallOptions(opts)
 	var pis []d.ProcessInstance
-	if !cCfg.NoStateCheck {
+	approvedRoot, rootApproved := cCfg.PurgeCancellationRoots[key]
+	if cCfg.PurgeCancellationRoots != nil && (!rootApproved || approvedRoot.ParentKey != "") {
+		return d.CancelResponse{}, nil, fmt.Errorf("%w: process instance is outside approved purge roots", d.ErrPrecondition)
+	}
+	if !cCfg.NoStateCheck || rootApproved {
 		s.log.Debug(fmt.Sprintf("pi %s cancel precheck; loading state and parent", key))
 		st, pi, err := s.GetProcessInstanceStateByKey(ctx, key, opts...)
 		if err != nil {
 			if errors.Is(err, d.ErrNotFound) {
 				st = d.StateAbsent
 			} else {
+				return d.CancelResponse{}, nil, err
+			}
+		} else if rootApproved {
+			if err := common.ValidatePurgeProcessInstanceObservation(approvedRoot, pi); err != nil {
 				return d.CancelResponse{}, nil, err
 			}
 		}
@@ -683,7 +699,9 @@ func (s *Service) DeleteProcessInstanceExact(ctx context.Context, key string, op
 				return d.DeleteResponse{MutationSubmitted: submitted}, err
 			}
 		} else {
-			logging.InfoIfVerbose(fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key), s.log, cCfg.Verbose)
+			if cCfg.Verbose {
+				s.infoProcessInstanceDetail(cCfg, fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key))
+			}
 			return d.DeleteResponse{StatusCode: http.StatusConflict}, nil
 		}
 	}

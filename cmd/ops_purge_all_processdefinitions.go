@@ -12,7 +12,6 @@ import (
 	"github.com/grafvonb/c8volt/c8volt/tenant"
 	"github.com/grafvonb/c8volt/config"
 	"github.com/grafvonb/c8volt/consts"
-	"github.com/grafvonb/c8volt/typex"
 	"github.com/spf13/cobra"
 )
 
@@ -26,6 +25,7 @@ var (
 	flagOpsPurgeAllPDLatest            bool
 	flagOpsPurgeAllPDBatchSize         int32
 	flagOpsPurgeAllPDLimit             int32
+	flagOpsPurgeAllPDSkipListeners     bool
 	flagOpsPurgeAllPDReportFile        string
 	flagOpsPurgeAllPDReportFormat      string
 )
@@ -38,12 +38,21 @@ var opsPurgeAllProcessDefinitionsCmd = &cobra.Command{
 Select versions by key or the same filters as get process-definition.
 Unfinished instances block deletion. With --force, cancel affected roots, wait
 for unfinished work to drain, then delete instance history and definitions.
-Suspended instances count as unfinished only c8.10+.
+Suspended instances count as unfinished on c8.10+.
+
+With --force, --skip-listeners completes pending CANCELING jobs of kind
+TASK_LISTENER on the approved instances. Completing them skips their handler logic.
+Cancellation can create more listener jobs after the preview. Before deletion,
+the approved family must stop, a fresh complete listener search must find no
+pending jobs, and all targeted outcomes must be resolved. The selected
+definitions must also have no unfinished instances. Only explicit --no-wait
+skips deletion confirmation.
 
 Use --dry-run to review the affected families and --report-file to save an audit
 report. Use --auto-confirm for unattended execution.`,
 	Example: `  c8volt ops purge all-process-definitions --bpmn-process-id order --dry-run
-  c8volt ops purge all-process-definitions --bpmn-process-id order --force --report-file purge.md`,
+  c8volt ops purge all-process-definitions --bpmn-process-id order --force --report-file purge.md
+  c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run`,
 	Aliases: []string{"all-pds", "apd"},
 	Args:    validateOpsPurgeAllProcessDefinitionsArgs,
 	Run: func(cmd *cobra.Command, args []string) {
@@ -72,6 +81,7 @@ report. Use --auto-confirm for unattended execution.`,
 			NoWorkerLimit: flagNoWorkerLimit,
 			NoWait:        flagNoWait,
 			Force:         flagForce,
+			SkipListeners: flagOpsPurgeAllPDSkipListeners,
 			ReportFile:    flagOpsPurgeAllPDReportFile,
 			ReportFormat:  flagOpsPurgeAllPDReportFormat,
 			StartedAt:     time.Now().UTC(),
@@ -101,8 +111,7 @@ report. Use --auto-confirm for unattended execution.`,
 					return
 				}
 			}
-			request.DiscoveredCandidateProcessDefinitionKeys = append(typex.Keys{}, planned.Discovery.CandidateProcessDefinitionKeys...)
-			request.DiscoveredScopeStatus = planned.Discovery.DiscoveryScopeStatus
+			applyOpsPurgeAllProcessDefinitionsApproval(&request, planned)
 		}
 		result, err := runOpsPurgeAllProcessDefinitionsWithCommandProgress(cmd, request, executionProgress, func() (ops.AllProcessDefinitionsPurgeResult, error) {
 			return cli.PurgeAllProcessDefinitions(cmd.Context(), request, collectOptions()...)
@@ -113,8 +122,9 @@ report. Use --auto-confirm for unattended execution.`,
 			abortOpsPurgeAllProcessDefinitionsAfterReport(cmd, log, cfg, result, fmt.Errorf("ops purge all process definitions: %w", err))
 			return
 		}
-		if err := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result)); err != nil {
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("write ops purge all process definitions audit report: %w", err))
+		if reportErr := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result)); reportErr != nil {
+			exitOpsPurgeAllProcessDefinitionsFailure(cmd, log, cfg, result, nil, reportErr)
+			return
 		}
 		if err := renderOpsPurgeAllProcessDefinitionsResult(cmd, result); err != nil {
 			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render ops purge all process definitions: %w", err))
@@ -140,6 +150,7 @@ func init() {
 	fs.BoolVar(&flagFailFast, "fail-fast", false, "stop scheduling validation or deletion work after the first error")
 	fs.BoolVar(&flagNoWait, "no-wait", false, "return after deletion requests are accepted without deletion confirmation")
 	fs.BoolVar(&flagForce, "force", false, "force cancellation of affected unfinished process instances before deleting process definitions")
+	fs.BoolVar(&flagOpsPurgeAllPDSkipListeners, "skip-listeners", false, "complete CANCELING task listeners in the approved cancellation scope (requires --force)")
 	fs.StringVar(&flagOpsPurgeAllPDReportFile, "report-file", "", "write an audit report to the given path")
 	fs.StringVar(&flagOpsPurgeAllPDReportFormat, "report-format", "", "audit report format: markdown, json (default inferred from report-file extension)")
 
@@ -161,6 +172,9 @@ func validateOpsPurgeAllProcessDefinitionsArgs(cmd *cobra.Command, args []string
 
 // validateOpsPurgeAllProcessDefinitionsFlags keeps static command-shape failures local.
 func validateOpsPurgeAllProcessDefinitionsFlags(cmd *cobra.Command) error {
+	if flagOpsPurgeAllPDSkipListeners && !flagForce {
+		return missingDependentFlagsf("--skip-listeners requires --force")
+	}
 	if flagOpsPurgeAllPDKey != "" {
 		if ok, firstBadKey, _ := validateKeys([]string{flagOpsPurgeAllPDKey}); !ok {
 			return invalidFlagValuef("process definition key %q is not a valid key", firstBadKey)
@@ -179,14 +193,6 @@ func validateOpsPurgeAllProcessDefinitionsFlags(cmd *cobra.Command) error {
 		return invalidFlagValuef("--workers must be positive integer")
 	}
 	return validateOpsWorkflowReportFlags(flagOpsPurgeAllPDReportFile, OpsWorkflowReportFormat(flagOpsPurgeAllPDReportFormat))
-}
-
-// opsPurgeAllProcessDefinitionsConfirmationPrompt summarizes the frozen destructive scope and version-specific limitations.
-func opsPurgeAllProcessDefinitionsConfirmationPrompt(planned ops.AllProcessDefinitionsPurgeResult) string {
-	return fmt.Sprintf("process-definition purge: %d candidate process definition(s), %d affected process instance(s) will be deleted. Do you want to proceed?",
-		planned.Discovery.CandidateProcessDefinitionCount,
-		planned.DeletePlan.AffectedProcessInstanceCount,
-	)
 }
 
 func purgeAllProcessDefinitionsWithCommandActivity(cmd *cobra.Command, request ops.AllProcessDefinitionsPurgeRequest, run func() (ops.AllProcessDefinitionsPurgeResult, error)) (ops.AllProcessDefinitionsPurgeResult, error) {
@@ -218,15 +224,19 @@ func rejectOpsPurgeAllProcessDefinitionsPlanRequiringForce(plan ops.AllProcessDe
 
 // abortOpsPurgeAllProcessDefinitionsAfterReport writes available audit data before surfacing local aborts.
 func abortOpsPurgeAllProcessDefinitionsAfterReport(cmd *cobra.Command, log *slog.Logger, cfg *config.Config, result ops.AllProcessDefinitionsPurgeResult, err error) {
-	reportFailed := false
-	if reportErr := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result)); reportErr != nil {
-		reportFailed = true
-		err = fmt.Errorf("%w; write audit report: %v", err, reportErr)
-	}
-	if renderErr := renderOpsPurgeAllProcessDefinitionsFailure(cmd, log, result, err, reportFailed); renderErr != nil {
+	reportErr := writeOpsPurgeAllProcessDefinitionsReport(result, cfg, opsPurgeAllProcessDefinitionsReportWriteMode(result))
+	exitOpsPurgeAllProcessDefinitionsFailure(cmd, log, cfg, result, err, reportErr)
+}
+
+func exitOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Logger, cfg *config.Config, result ops.AllProcessDefinitionsPurgeResult, purgeErr, reportErr error) {
+	if renderErr := renderOpsPurgeAllProcessDefinitionsFailure(cmd, log, result, purgeErr, reportErr); renderErr != nil {
 		log.Error("could not render process-definition purge result")
 	}
-	exitAfterRenderedResult(cfg.App.NoErrCodes, err)
+	if purgeErr == nil {
+		exitAfterRenderedResult(cfg.App.NoErrCodes, reportErr)
+		return
+	}
+	exitAfterRenderedResult(cfg.App.NoErrCodes, purgeErr)
 }
 
 // markOpsPurgeAllProcessDefinitionsLocalFailure records local blockers in the audit report shape.
@@ -237,6 +247,9 @@ func markOpsPurgeAllProcessDefinitionsLocalFailure(result ops.AllProcessDefiniti
 	result.Errors = appendOpsPurgeAllProcessDefinitionsError(result.Errors, msg)
 	result.Deletion.Status = status
 	result.Deletion.Errors = appendOpsPurgeAllProcessDefinitionsError(result.Deletion.Errors, msg)
+	if status == ops.WorkflowStepStatusConfirmationFailed {
+		markOpsPurgeAllProcessDefinitionsListenersDeclined(&result)
+	}
 	result.Report.Outcome = ops.AllProcessDefinitionsPurgeOutcomeFailed
 	result.Report.FinishedAt = finished
 	if !result.Request.StartedAt.IsZero() {

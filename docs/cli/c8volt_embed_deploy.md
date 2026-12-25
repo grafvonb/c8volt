@@ -12,7 +12,7 @@ Deploy bundled BPMN fixtures
 
 Deploy bundled BPMN fixtures.
 
-Use `--all` for the configured Camunda version, or pass one or more `--file` values from `embed list`. Add --run to start one process instance per deployed process definition. --all-tenants is not supported because deployment requires one destination tenant.
+Use `--all` for the configured Camunda version, or pass one or more `--file` names from `embed list`. Full embedded paths from `embed list --with-paths` also work. Add --run to start one process instance per deployed process definition. --all-tenants is not supported because deployment requires one destination tenant.
 
 ```
 c8volt embed deploy [flags]
@@ -22,14 +22,14 @@ c8volt embed deploy [flags]
 
 ```
   c8volt embed deploy --all
-  c8volt embed deploy --file processdefinitions/C810_SimpleUserTask.bpmn
+  c8volt embed deploy --file C810_SimpleUserTask.bpmn
 ```
 
 ### Options
 
 ```
       --all            deploy all embedded files for the configured Camunda version
-  -f, --file strings   embedded file(s) to deploy (repeatable)
+  -f, --file strings   embedded filename(s) from embed list or full embedded paths (repeatable)
   -h, --help           help for deploy
       --no-wait        return after deployment is accepted
       --run            start one process instance per deployed process definition

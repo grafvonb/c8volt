@@ -42,6 +42,9 @@ func renderOpsPurgeAllProcessDefinitionsMarkdownReport(report ops.AllProcessDefi
 	writeMarkdownReportField(&out, "Automation", fmt.Sprintf("%t", report.Automation))
 	writeMarkdownReportField(&out, "No Wait", fmt.Sprintf("%t", report.NoWait))
 	writeMarkdownReportField(&out, "Force", fmt.Sprintf("%t", report.Force))
+	if report.SkipListeners {
+		writeMarkdownReportField(&out, "Skip Listeners", "true")
+	}
 	writeMarkdownReportField(&out, "Fail Fast", fmt.Sprintf("%t", report.FailFast))
 	writeMarkdownReportField(&out, "No Worker Limit", fmt.Sprintf("%t", report.NoWorkerLimit))
 	writeMarkdownReportField(&out, "Outcome", string(report.Outcome))
@@ -99,12 +102,19 @@ func renderOpsPurgeAllProcessDefinitionsMarkdownReport(report ops.AllProcessDefi
 		}
 	}
 	writeMarkdownReportList(&out, "Errors", report.DeletePlan.Errors)
+	if report.Listeners != nil {
+		writeOpsPurgeAllProcessDefinitionsListenerReport(&out, *report.Listeners)
+	}
 
 	out.WriteString("\n## Deletion\n\n")
 	writeMarkdownReportField(&out, "Status", string(report.Deletion.Status))
 	writeMarkdownReportField(&out, "Submitted", fmt.Sprintf("%t", report.Deletion.Submitted))
 	writeMarkdownReportField(&out, "Confirmed", fmt.Sprintf("%t", report.Deletion.Confirmed))
 	writeMarkdownReportField(&out, "No Wait", fmt.Sprintf("%t", report.Deletion.NoWait))
+	if report.Deletion.HistoryStatus != "" {
+		writeMarkdownReportField(&out, "History Status", string(report.Deletion.HistoryStatus))
+		writeMarkdownReportField(&out, "History Started", fmt.Sprintf("%t", report.Deletion.HistoryStarted))
+	}
 	writeMarkdownReportList(&out, "Submitted Process-Definition Keys", report.Deletion.SubmittedProcessDefinitionKeys)
 	if len(report.Deletion.Items) > 0 {
 		out.WriteString("- Items:\n")
@@ -117,6 +127,25 @@ func renderOpsPurgeAllProcessDefinitionsMarkdownReport(report ops.AllProcessDefi
 	writeMarkdownReportList(&out, "Run Errors", report.Errors)
 
 	return []byte(out.String()), nil
+}
+
+// writeOpsPurgeAllProcessDefinitionsListenerReport writes the reviewed scope and
+// ordered evidence before the separate history and definition deletion section.
+func writeOpsPurgeAllProcessDefinitionsListenerReport(out *strings.Builder, listeners ops.PurgeListenerReport) {
+	out.WriteString("\n## Cancellation Listeners\n\n")
+	writeMarkdownReportField(out, "Status", string(listeners.Status))
+	writeMarkdownReportField(out, "Blocker", listeners.Blocker)
+	writeMarkdownReportField(out, "Roots", fmt.Sprint(listeners.RootCount))
+	writeMarkdownReportField(out, "Affected Process Instances", fmt.Sprint(listeners.InstanceCount))
+	writeMarkdownReportField(out, "Completed Search Rounds", fmt.Sprint(listeners.Rounds))
+	writeMarkdownReportField(out, "Attempted", fmt.Sprint(listeners.AttemptedCount))
+	writeMarkdownReportField(out, "Accepted", fmt.Sprint(listeners.AcceptedCount))
+	writeMarkdownReportField(out, "Observed Completed", fmt.Sprint(listeners.ObservedCompletedCount))
+	items := make([]string, 0, len(listeners.Items))
+	for _, item := range listeners.Items {
+		items = append(items, formatOpsPurgeAllProcessDefinitionsListenerItem(item))
+	}
+	writeMarkdownReportList(out, "Items", items)
 }
 
 // allProcessDefinitionsPurgeAffectedProcessInstanceKeys extracts the affected process-instance key set from delete-plan items.

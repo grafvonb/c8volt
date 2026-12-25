@@ -17,12 +17,129 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/incident"
 	"github.com/grafvonb/c8volt/internal/services/job"
+	"github.com/grafvonb/c8volt/internal/services/job/completion"
 	"github.com/grafvonb/c8volt/internal/services/processdefinition"
 	"github.com/grafvonb/c8volt/internal/services/processinstance"
 	"github.com/grafvonb/c8volt/toolx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestPurgeSkipListenersScopedRound verifies native discovery, approved tenant selection and exact
+// payload-free completion through both supported adapters on test-owned HTTP endpoints.
+func TestPurgeSkipListenersScopedRound(t *testing.T) {
+	const root = "9007199254740992"
+	const child = "9007199254740993"
+	const stale = "9007199254741000"
+	const target = "9007199254741001"
+	for _, version := range []toolx.CamundaVersion{toolx.V89, toolx.V810} {
+		for _, mode := range []string{"single owner", "multiple owners", "repeated cursor", "approved tenant"} {
+			t.Run(string(version)+"/"+mode, func(t *testing.T) {
+				owners := []string{root}
+				targetOwner := root
+				var ownerFilter any = root
+				if mode == "multiple owners" {
+					owners = []string{child, root, child}
+					targetOwner = child
+					ownerFilter = map[string]any{"$in": []any{root, child}}
+				}
+				tenant := "tenant"
+				var opts []services.CallOption
+				if mode == "approved tenant" {
+					tenant = "reviewed"
+					opts = append(opts, services.WithPurgeCancellationListenerTenant(tenant))
+				}
+				row := func(key, owner, tenant, kind, event, state string) string {
+					return fmt.Sprintf(`{"jobKey":%q,"processInstanceKey":%q,"tenantId":%q,"kind":%q,"listenerEventType":%q,"state":%q}`,
+						key, owner, tenant, kind, event, state)
+				}
+				targetRow := row(target, targetOwner, tenant, "TASK_LISTENER", "CANCELING", "CREATED")
+				var calls atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					call := calls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					switch call {
+					case 1, 2, 3:
+						assert.Equal(t, "POST /jobs/search", r.Method+" "+r.URL.Path)
+						var body struct {
+							Filter map[string]any
+							Page   struct{ After string }
+						}
+						assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+						if call == 3 {
+							assert.Equal(t, map[string]any{"jobKey": target}, body.Filter)
+							fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, targetRow)
+							return
+						}
+						assert.Equal(t, map[string]any{"processInstanceKey": ownerFilter, "tenantId": tenant,
+							"kind": "TASK_LISTENER", "listenerEventType": "CANCELING"}, body.Filter)
+						if call == 1 {
+							assert.Empty(t, body.Page.After)
+							// This raw page has no matching rows but still requires continuation.
+							fmt.Fprintf(w, `{"items":[%s,%s,%s],"page":{"totalItems":6,"endCursor":"next"}}`,
+								row("4", root, tenant, "TASK_LISTENER", "COMPLETING", "UNKNOWN"),
+								row("5", root, "foreign", "TASK_LISTENER", "CANCELING", "CREATED"),
+								row("6", root, tenant, "BPMN_ELEMENT", "CANCELING", "CREATED"))
+							return
+						}
+						assert.Equal(t, "next", body.Page.After)
+						cursor := ""
+						if mode == "repeated cursor" {
+							cursor = `,"endCursor":"next"`
+						}
+						fmt.Fprintf(w, `{"items":[%s,%s,%s],"page":{"totalItems":6%s}}`,
+							row("0"+stale, root, tenant, "TASK_LISTENER", "CANCELING", "CREATED"),
+							row(stale, root, tenant, "TASK_LISTENER", "CANCELING", "CREATED"), targetRow, cursor)
+					case 4:
+						assert.Equal(t, "POST /jobs/"+target+"/completion", r.Method+" "+r.URL.Path)
+						var payload map[string]any
+						assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+						assert.Len(t, payload, 1)
+						assert.Equal(t, map[string]any{}, payload["variables"])
+						w.WriteHeader(http.StatusNoContent)
+					default:
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+						http.Error(w, "unexpected request", http.StatusInternalServerError)
+					}
+				}))
+				defer server.Close()
+				cfg := testConfig()
+				cfg.App.CamundaVersion = version
+				cfg.App.Tenant = "tenant"
+				cfg.APIs.Camunda.BaseURL = server.URL
+				raw, err := job.New(cfg, server.Client(), nil)
+				require.NoError(t, err)
+				api := job.NewWithProcessScope(raw, nil, nil, nil, cfg)
+				batch, err := api.PrepareJobCompletionBatch(t.Context(), d.CompletionRequest{Selection: d.CompletionSelection{
+					Mode: d.CompletionSelectionSearch, InputForm: d.CompletionInputFilters, BatchSize: 3,
+					ProcessScope: &d.ProcessScopeRequest{Keys: owners},
+					Filter:       d.CompletionFilter{Kind: "TASK_LISTENER", ListenerEventType: "CANCELING"},
+				}}, opts...)
+				require.EqualValues(t, 2, calls.Load())
+				if mode == "repeated cursor" {
+					require.ErrorIs(t, err, d.ErrMalformedResponse)
+					_, subset, narrowErr := completion.NarrowCancellationListenerBatch(batch, owners, tenant, nil)
+					require.ErrorIs(t, narrowErr, d.ErrValidation)
+					_, executeErr := api.ExecuteJobCompletionBatch(t.Context(), subset, 1)
+					require.ErrorIs(t, executeErr, d.ErrValidation)
+					require.EqualValues(t, 2, calls.Load())
+					return
+				}
+				require.NoError(t, err)
+				pending, subset, err := completion.NarrowCancellationListenerBatch(batch, owners, tenant, func(key string) bool { return key == stale })
+				require.NoError(t, err)
+				require.Equal(t, []string{stale, target}, toolx.MapSlice(pending, func(c d.CompletionCandidate) string { return c.Key }))
+				report, err := api.ExecuteJobCompletionBatch(t.Context(), subset, 1, opts...)
+				require.NoError(t, err)
+				require.Len(t, report.Outcomes, 1)
+				require.Equal(t, target, report.Outcomes[0].Candidate.Key)
+				require.Equal(t, targetOwner, report.Outcomes[0].Candidate.ProcessInstanceKey)
+				require.Equal(t, d.CompletionSubmissionAccepted, report.Outcomes[0].Submission.Status)
+				require.EqualValues(t, 4, calls.Load())
+			})
+		}
+	}
+}
 
 // TestJobProcessScopeNativeSearch proves job-only traversal of sparse pages, final caps,
 // defensive AND filters, unique counts and byte-exact key ordering across adapters.
