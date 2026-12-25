@@ -46,6 +46,13 @@ listener jobs after the preview. Interactive confirmation approves the
 displayed instance scope. `--auto-confirm` and `--automation` retain their usual
 unattended behavior and still require both flags for listener completion.
 
+On retry, a fresh exact-key read can reconcile a root cancellation POST that
+returns 404 or 409 if the approved root is absent or stopped. A 409 for the same
+still-active root can continue scoped listener handling within the existing
+deadline, including when a listener appears after an empty search. Neither
+response counts as an accepted request. The result and audit record the root
+request and its observed resolution separately.
+
 The purge checks all three conditions before deleting anything.
 
 1. Every approved instance is terminal or confirmed absent.

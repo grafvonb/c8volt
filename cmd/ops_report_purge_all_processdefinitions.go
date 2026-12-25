@@ -141,6 +141,9 @@ func writeOpsPurgeAllProcessDefinitionsListenerReport(out *strings.Builder, list
 	writeMarkdownReportField(out, "Attempted", fmt.Sprint(listeners.AttemptedCount))
 	writeMarkdownReportField(out, "Accepted", fmt.Sprint(listeners.AcceptedCount))
 	writeMarkdownReportField(out, "Observed Completed", fmt.Sprint(listeners.ObservedCompletedCount))
+	if len(listeners.RootOutcomes) > 0 {
+		writeMarkdownReportList(out, "Root Outcomes", toolx.MapSlice(listeners.RootOutcomes, formatOpsPurgeAllProcessDefinitionsRootOutcome))
+	}
 	items := make([]string, 0, len(listeners.Items))
 	for _, item := range listeners.Items {
 		items = append(items, formatOpsPurgeAllProcessDefinitionsListenerItem(item))

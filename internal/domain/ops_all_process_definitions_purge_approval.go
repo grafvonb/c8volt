@@ -19,8 +19,30 @@ type PurgeListenerReport struct {
 	AttemptedCount         int
 	AcceptedCount          int
 	ObservedCompletedCount int
+	RootOutcomes           []PurgeRootOutcome
 	Items                  []PurgeListenerOutcome
 }
+
+// PurgeRootOutcome separates the cancellation request from the observed root state.
+type PurgeRootOutcome struct {
+	RootKey       string
+	Request       string
+	StatusCode    int
+	ObservedState State
+	Resolution    string
+	Reason        string
+}
+
+// Root request dispositions and resolutions are bounded for result and audit output.
+const (
+	PurgeRootAccepted       = "accepted"
+	PurgeRootSkipped        = "skipped"
+	PurgeRootFailed         = "failed"
+	PurgeRootNotStarted     = "not_started"
+	PurgeRootAlreadyStopped = "already_stopped"
+	PurgeRootUnresolved     = "unresolved"
+	PurgeRootBlocked        = "blocked"
+)
 
 // PurgeListenerOutcome distinguishes a submission from independent observation of the same job.
 type PurgeListenerOutcome struct {
@@ -37,6 +59,7 @@ func (r *PurgeListenerReport) Clone() *PurgeListenerReport {
 		return nil
 	}
 	out := *r
+	out.RootOutcomes = slices.Clone(r.RootOutcomes)
 	out.Items = slices.Clone(r.Items)
 	return &out
 }

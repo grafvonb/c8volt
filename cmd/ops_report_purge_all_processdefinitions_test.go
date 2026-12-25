@@ -33,6 +33,7 @@ func TestPurgeSkipListenersReportViews(t *testing.T) {
 			listeners: &ops.PurgeListenerReport{
 				Status: "confirmed", RootCount: 1, InstanceCount: 3, Rounds: 3,
 				AttemptedCount: 1, AcceptedCount: 1, ObservedCompletedCount: 2,
+				RootOutcomes: []ops.PurgeRootOutcome{{RootKey: "101", Request: "failed", StatusCode: 409, ObservedState: "TERMINATED", Resolution: "already_stopped"}},
 				Items: []ops.PurgeListenerOutcome{
 					{JobKey: "702", ProcessInstanceKey: "101", Submission: "not_submitted", Observation: "completed"},
 					{JobKey: "701", ProcessInstanceKey: "102", Submission: "accepted", Observation: "completed"},
@@ -40,6 +41,7 @@ func TestPurgeSkipListenersReportViews(t *testing.T) {
 			},
 			deletion: ops.AllProcessDefinitionsPurgeDeletionResult{Status: "confirmed", Submitted: true, Confirmed: true, HistoryStarted: true, HistoryStatus: "confirmed"},
 			wantRows: []string{
+				"rootKey=101 request=failed statusCode=409 observedState=TERMINATED resolution=already_stopped",
 				"jobKey=702 processInstanceKey=101 submission=not_submitted observation=completed",
 				"jobKey=701 processInstanceKey=102 submission=accepted observation=completed",
 			},
@@ -107,6 +109,10 @@ func TestPurgeSkipListenersReportViews(t *testing.T) {
 				require.Contains(t, listeners, fmt.Sprintf("- %s: %d\n", label, count))
 			}
 			require.Equal(t, tc.wantWarning, strings.Contains(md, previewWarning))
+			if len(tc.listeners.RootOutcomes) == 0 {
+				require.NotContains(t, listeners, "Root Outcomes")
+				require.NotContains(t, string(raw), `"rootOutcomes"`)
+			}
 			order := 0
 			for _, row := range tc.wantRows {
 				index := strings.Index(listeners, row)

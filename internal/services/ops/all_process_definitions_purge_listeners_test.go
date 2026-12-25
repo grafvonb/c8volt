@@ -21,6 +21,8 @@ import (
 	"github.com/grafvonb/c8volt/config"
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	"github.com/grafvonb/c8volt/internal/services/common"
+	"github.com/grafvonb/c8volt/internal/services/httpc"
 	jsvc "github.com/grafvonb/c8volt/internal/services/job"
 	"github.com/grafvonb/c8volt/internal/services/job/completion"
 	pisvc "github.com/grafvonb/c8volt/internal/services/processinstance"
@@ -97,7 +99,9 @@ func TestPurgeSkipListenersCoordinator(t *testing.T) {
 					{JobKey: "702", ProcessInstanceKey: "101", Submission: d.CompletionSubmissionAccepted, Observation: d.CompletionObservationCompleted},
 					{JobKey: "703", ProcessInstanceKey: "101", Submission: d.CompletionSubmissionNotSubmitted, Observation: d.CompletionObservationCompleted},
 				}, out.report.Items)
-				require.Equal(t, []d.Reporter{{Key: "101", Ok: true, StatusCode: http.StatusAccepted}}, out.roots)
+				require.Equal(t, []d.PurgeRootOutcome{{
+					RootKey: "101", Request: "accepted", StatusCode: http.StatusAccepted, ObservedState: d.StateTerminated, Resolution: "accepted",
+				}}, out.report.RootOutcomes)
 				require.Equal(t, d.StateTerminated, out.families[0].Items[0].State)
 				require.Equal(t, d.StateActive, f.scope.Families[0].Items[0].State)
 				require.Equal(t, d.StateActive, f.scope.Families[0].Items[1].State)
@@ -132,19 +136,19 @@ func TestPurgeSkipListenersCoordinatorFailures(t *testing.T) {
 	}{
 		{name: "root reject", want: d.ErrConflict, blocker: "root_cancellation", lastCalls: []string{"cancel 101"},
 			prepare: func(f *purgeListenerFixture) {
-				f.cancelRoot = func(context.Context) (d.CancelResponse, error) { return d.CancelResponse{StatusCode: 409}, nil }
+				f.cancelRoot = func(context.Context, string) (d.CancelResponse, error) { return d.CancelResponse{StatusCode: 409}, nil }
 			}},
 		{name: "root denied", want: d.ErrForbidden, blocker: "root_cancellation", lastCalls: []string{"cancel 101"},
 			prepare: func(f *purgeListenerFixture) {
-				f.cancelRoot = func(context.Context) (d.CancelResponse, error) { return d.CancelResponse{}, d.ErrForbidden }
+				f.cancelRoot = func(context.Context, string) (d.CancelResponse, error) { return d.CancelResponse{}, d.ErrForbidden }
 			}},
 		{name: "root interrupted", want: context.Canceled, blocker: "root_cancellation", lastCalls: []string{"cancel 101"},
 			prepare: func(f *purgeListenerFixture) {
-				f.cancelRoot = func(context.Context) (d.CancelResponse, error) { f.interrupt(); return d.CancelResponse{}, nil }
+				f.cancelRoot = func(context.Context, string) (d.CancelResponse, error) { f.interrupt(); return d.CancelResponse{}, nil }
 			}},
 		{name: "root expiry", want: context.DeadlineExceeded, blocker: "root_cancellation", lastCalls: []string{"cancel 101"},
 			prepare: func(f *purgeListenerFixture) {
-				f.cancelRoot = func(ctx context.Context) (d.CancelResponse, error) {
+				f.cancelRoot = func(ctx context.Context, _ string) (d.CancelResponse, error) {
 					<-ctx.Done()
 					return d.CancelResponse{Ok: true}, nil
 				}
@@ -277,16 +281,83 @@ func TestPurgeSkipListenersRootPrecheck(t *testing.T) {
 }
 
 // TestPurgeSkipListenersRootReportsRejectMissingEvidence protects the gate from
-// missing callbacks, zero worker slots, duplicates and rejected roots.
+// missing callbacks, zero worker slots and duplicate results.
 func TestPurgeSkipListenersRootReportsRejectMissingEvidence(t *testing.T) {
 	t.Parallel()
 	roots := typex.Keys{"101", "103"}
-	first := d.Reporter{Key: roots[0], Ok: true, StatusCode: 202}
-	require.ErrorIs(t, verifyPurgeCancellationRoots(roots, []d.Reporter{first}), d.ErrMalformedResponse)
-	require.ErrorIs(t, verifyPurgeCancellationRoots(roots, []d.Reporter{first, {}}), d.ErrMalformedResponse)
-	require.ErrorIs(t, verifyPurgeCancellationRoots(roots, []d.Reporter{first, first}), d.ErrMalformedResponse)
-	require.ErrorIs(t, verifyPurgeCancellationRoots(roots, []d.Reporter{first, {Key: roots[1], StatusCode: 403}}), d.ErrForbidden)
-	require.NoError(t, verifyPurgeCancellationRoots(roots, []d.Reporter{first, {Key: roots[1], Ok: true, StatusCode: 200}}))
+	first := pisvc.RootCancellationResult{RootKey: roots[0], OperationStarted: true, PostAttempted: true, Reporter: d.Reporter{Key: roots[0], Ok: true, StatusCode: 202}}
+	for _, results := range [][]pisvc.RootCancellationResult{{first}, {first, {RootKey: roots[1]}}, {first, first}} {
+		run := new(purgeCancellationRun)
+		err := new(Service).reconcilePurgeCancellationRoots(t.Context(), roots, map[string]d.ProcessInstance{roots[0]: {Key: roots[0]}}, results, nil, run)
+		require.ErrorIs(t, err, d.ErrMalformedResponse)
+		require.Equal(t, []d.PurgeRootOutcome{
+			{RootKey: roots[0], Request: "accepted", StatusCode: 202, Resolution: "accepted"},
+			{RootKey: roots[1], Request: "not_started", Resolution: "blocked", Reason: "missing_result"},
+		}, run.evidence.report.RootOutcomes)
+	}
+}
+
+// TestPurgeSkipListenersCoordinatorReconcilesMixedRoots proves that a late job
+// after an active 409 does not erase the separate 404 and accepted outcomes.
+func TestPurgeSkipListenersCoordinatorReconcilesMixedRoots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newPurgeListenerFixture(t)
+		for _, key := range []string{"103", "104"} {
+			f.scope.Families = append(f.scope.Families, d.ProcessInstanceMutationFamily{
+				RootKey: key, Keys: typex.Keys{key}, Items: []d.ProcessInstance{{Key: key, ProcessDefinitionKey: "20", TenantId: "tenant", State: d.StateActive}},
+			})
+		}
+		f.cancelRoot = func(_ context.Context, key string) (d.CancelResponse, error) {
+			switch key {
+			case "101":
+				return d.CancelResponse{PostAttempted: true}, common.MarkPurgeRootCancellationRequestFailure(key, httpc.WithHTTPStatus(d.ErrNotFound, 404))
+			case "103":
+				return d.CancelResponse{PostAttempted: true}, common.MarkPurgeRootCancellationRequestFailure(key, httpc.WithHTTPStatus(d.ErrConflict, 409))
+			default:
+				return d.CancelResponse{PostAttempted: true, Ok: true, StatusCode: 202}, nil
+			}
+		}
+		f.readState = func(_ context.Context, row *d.ProcessInstance) error {
+			if row.Key == "101" {
+				return d.ErrNotFound
+			}
+			return nil
+		}
+		f.scripts = []purgeListenerRoundFixture{
+			{state: d.StateActive},
+			{state: d.StateActive, jobs: []d.Job{purgeListenerJob("701", "103", "CREATED")}},
+			{state: d.StateCanceled, jobs: []d.Job{purgeListenerJob("701", "103", "CREATED")}},
+			{state: d.StateCanceled},
+		}
+		f.readJob = func(_ context.Context, key string, attempt int) (d.Job, error) {
+			state := "CREATED"
+			if attempt > 1 {
+				state = "COMPLETED"
+			}
+			return purgeListenerJob(key, "103", state), nil
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		f.deadline, _ = ctx.Deadline()
+		out, err := f.svc.coordinatePurgeCancellationListeners(ctx, f.scope, d.AllProcessDefinitionsPurgeRequest{Workers: 1, FailFast: true, NoWait: true})
+		require.NoError(t, err)
+		require.Equal(t, []d.PurgeRootOutcome{
+			{RootKey: "101", Request: "failed", StatusCode: 404, ObservedState: d.StateAbsent, Resolution: "already_stopped"},
+			{RootKey: "103", Request: "failed", StatusCode: 409, ObservedState: d.StateCanceled, Resolution: "already_stopped"},
+			{RootKey: "104", Request: "accepted", StatusCode: 202, ObservedState: d.StateCanceled, Resolution: "accepted"},
+		}, out.report.RootOutcomes)
+		require.Equal(t, 4, out.report.Rounds)
+		require.Equal(t, 1, out.report.AttemptedCount)
+		require.Equal(t, 1, out.report.ObservedCompletedCount)
+		require.Len(t, out.families, 3)
+		require.Equal(t, []string{
+			"cancel 101", "cancel 103", "cancel 104", "state 101", "state 103",
+			"state 101", "state 102", "state 103", "state 104", "search",
+			"state 101", "state 102", "state 103", "state 104", "search", "get 701", "submit 701",
+			"state 101", "state 102", "state 103", "state 104", "search", "get 701",
+			"state 101", "state 102", "state 103", "state 104", "search", "drain 20",
+		}, f.orderedCalls())
+	})
 }
 
 // TestPurgeSkipListenersCoordinatorBoundsStateWorkers checks the round uses the
@@ -350,7 +421,7 @@ func TestPurgeSkipListenersCoordinatorOutcomes(t *testing.T) {
 					{state: d.StateCompleted, jobs: []d.Job{purgeListenerJob("701", "102", "CREATED")}},
 					{state: d.StateCompleted},
 				}
-				f.cancelRoot = func(context.Context) (d.CancelResponse, error) {
+				f.cancelRoot = func(context.Context, string) (d.CancelResponse, error) {
 					return d.CancelResponse{Ok: true, StatusCode: http.StatusOK}, nil
 				}
 				f.readState = func(_ context.Context, row *d.ProcessInstance) error {
@@ -452,7 +523,7 @@ type purgeListenerFixture struct {
 	round      int
 	drains     int
 	reads      map[string]int
-	cancelRoot func(context.Context) (d.CancelResponse, error)
+	cancelRoot func(context.Context, string) (d.CancelResponse, error)
 	interrupt  context.CancelFunc
 	readState  func(context.Context, *d.ProcessInstance) error
 	readJob    func(context.Context, string, int) (d.Job, error)
@@ -482,10 +553,10 @@ func newPurgeListenerFixture(t *testing.T) *purgeListenerFixture {
 				assert.False(t, cfg.NoStateCheck)
 				assert.False(t, cfg.DryRun)
 				if f.cancelRoot != nil {
-					result, err := f.cancelRoot(ctx)
+					result, err := f.cancelRoot(ctx, key)
 					return result, nil, err
 				}
-				return d.CancelResponse{Ok: true, StatusCode: http.StatusAccepted}, nil, nil
+				return d.CancelResponse{Ok: true, PostAttempted: true, StatusCode: http.StatusAccepted}, nil, nil
 			},
 		}},
 		pdAPI: stubProcessDefinitionAPI{
@@ -553,18 +624,20 @@ func (p purgeListenerInstancePort) GetProcessInstanceStateByKey(ctx context.Cont
 	f := p.fixture
 	f.record(ctx, "state "+key)
 	assert.False(f.t, services.ApplyCallOptions(opts).NoWait)
-	members := f.scope.Families[0].Items
-	i := slices.IndexFunc(members, func(row d.ProcessInstance) bool { return row.Key == key })
-	if i < 0 {
-		return d.StateUnknown, d.ProcessInstance{}, d.ErrNotFound
+	for _, family := range f.scope.Families {
+		for _, row := range family.Items {
+			if row.Key != key {
+				continue
+			}
+			row.State = f.scripts[min(f.round, len(f.scripts)-1)].state
+			var err error
+			if f.readState != nil {
+				err = f.readState(ctx, &row)
+			}
+			return row.State, row, err
+		}
 	}
-	row := members[i]
-	row.State = f.scripts[min(f.round, len(f.scripts)-1)].state
-	var err error
-	if f.readState != nil {
-		err = f.readState(ctx, &row)
-	}
-	return row.State, row, err
+	return d.StateUnknown, d.ProcessInstance{}, d.ErrNotFound
 }
 
 // purgeListenerJobPort exercises real job proof and one-shot submission logic.
@@ -578,7 +651,11 @@ func (p purgeListenerJobPort) PrepareJobCompletionBatch(ctx context.Context, req
 	f := p.fixture
 	f.record(ctx, "search")
 	assert.False(f.t, services.ApplyCallOptions(opts).NoWait)
-	assert.Equal(f.t, []string{"101", "102"}, req.Selection.ProcessScope.Keys)
+	var approved []string
+	for _, family := range f.scope.Families {
+		approved = append(approved, family.Keys...)
+	}
+	assert.ElementsMatch(f.t, approved, req.Selection.ProcessScope.Keys)
 	assert.Nil(f.t, req.Selection.ProcessScope.Search)
 	assert.Zero(f.t, req.Selection.Limit)
 	assert.Zero(f.t, req.Selection.BatchSize)

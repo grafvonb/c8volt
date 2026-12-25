@@ -18,10 +18,13 @@ Suspended instances count as unfinished on c8.10+.
 
 With --force, --skip-listeners completes pending CANCELING jobs of kind
 TASK_LISTENER on the approved instances. Completing them skips their handler logic.
-Cancellation can create more listener jobs after the preview. Before deletion,
-the approved family must stop, a fresh complete listener search must find no
-pending jobs, and all targeted outcomes must be resolved. The selected
-definitions must also have no unfinished instances. Only explicit --no-wait
+Cancellation can create more listener jobs after the preview. On retry, a root
+cancellation request that returns 404 or 409 can be reconciled if a fresh read
+confirms that root is absent or stopped. A 409 for the same still-active root
+can continue scoped listener handling while cancellation remains unresolved.
+Before deletion, the approved family must stop. A fresh complete listener search
+must find no pending jobs, all targeted outcomes must be resolved, and the
+selected definitions must have no unfinished instances. Only explicit --no-wait
 skips deletion confirmation.
 
 Use --dry-run to review the affected families and --report-file to save an audit

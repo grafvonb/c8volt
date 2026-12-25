@@ -7,10 +7,11 @@ Started: 2026-12-25T15:49:27Z
 
 - The versioned cancellation adapters validate the approved exact-key identity before posting. They mark typed 404/409 only at that POST boundary and use a separate `CancelResponse.PostAttempted` fact (synthetic 200 prechecks leave it false).
 - `processinstance.CancelPurgeRoots` shares the ordinary scheduler and progress. Its ordered result slots carry individual errors and provenance; only a matching marked POST failure is withheld from fail-fast and the aggregate.
+- The skip-listeners coordinator now reads only marked roots again before entering the existing rounds. The exact-key observation helper is shared with family polling. A matching active 409 stays unresolved until a valid terminal or absent observation; the request still reads `failed`. Deletion still depends on all three readiness checks.
 
 ## Decisions
 
-- Leave the existing purge coordinator on `CancelProcessInstances` until T002. Ordinary callers retain the original bulk contract and fail-fast policy.
+- Only the skip-listeners coordinator uses `CancelPurgeRoots`; ordinary callers retain the original bulk contract and fail-fast policy. The opt-in root outcomes reach the result and audit as detached, bounded facts, separate from listener-job counts.
 
 ## Gotchas
 
@@ -21,6 +22,7 @@ Started: 2026-12-25T15:49:27Z
 
 - `go test ./internal/services/processinstance/... -run 'TestCancelProcessInstances|TestPurgeRootCancellation|TestService_CancelProcessInstance' -count=1`
 - `go test -race ./internal/services/processinstance/... ./internal/services/ops -count=1`
+- `go test ./internal/services/ops ./c8volt/ops ./cmd -run 'TestPurge|TestClientPurgeAllProcessDefinitions|TestOpsPurgeAllProcessDefinitions' -count=1`
 
 ## Do Not Repeat
 
@@ -28,4 +30,4 @@ Started: 2026-12-25T15:49:27Z
 
 ## Current Handoff
 
-- T002 (US1) is ready after T001. Switch the skip-listeners purge coordinator to `CancelPurgeRoots`, reconcile each eligible failed request with a fresh exact-key observation, and keep the shared deadline and all three deletion gates. T003 remains dependent on T002.
+- T003 (US2) is ready after T002. Complete the definitive-failure and unresolved-409 timeout paths, including original cause/exit classification, partial root and job evidence, and the negative deletion and diagnostic matrix. Reuse the existing single configured-error renderer; keep unrelated blockers on their own stages.

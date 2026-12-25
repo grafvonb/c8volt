@@ -65,6 +65,8 @@ type purgeListenerCommandFixture struct {
 	version, failAt                                string
 	nested, workerWins, deferred                   bool
 	canceled, completed, deleted                   bool
+	retryCode                                      int
+	reconciled                                     bool
 	secondCompleted                                bool
 	historyDeleted                                 map[string]bool
 	interruptReady                                 chan struct{}
@@ -97,13 +99,20 @@ func (f *purgeListenerCommandFixture) serve(t *testing.T, w http.ResponseWriter,
 	if f.nested && version == "8.10" {
 		state = "SUSPENDED"
 	}
+	if f.canceled && f.retryCode == http.StatusConflict {
+		state = "ACTIVE"
+	}
 	if f.nested && f.secondCompleted || !f.nested && f.completed && !f.rejectJobs {
 		state = "TERMINATED"
 	}
-	row := opsAllProcessDefinitionsPurgeProcessInstanceJSON(purgeListenerOwnerKey, purgeListenerOwnerKey, purgeListenerDefinitionKey, state)
+	rootState := state
+	if f.canceled && f.retryCode == http.StatusNotFound {
+		rootState = "TERMINATED"
+	}
+	row := opsAllProcessDefinitionsPurgeProcessInstanceJSON(purgeListenerOwnerKey, purgeListenerOwnerKey, purgeListenerDefinitionKey, rootState)
 	seed := row
 	if f.nested {
-		row = opsAllProcessDefinitionsPurgeProcessInstanceJSON(purgeListenerOwnerKey, purgeListenerOwnerKey, "10", state)
+		row = opsAllProcessDefinitionsPurgeProcessInstanceJSON(purgeListenerOwnerKey, purgeListenerOwnerKey, "10", rootState)
 		child := opsAllProcessDefinitionsPurgeProcessInstanceJSON(purgeListenerChildKey, purgeListenerOwnerKey, purgeListenerDefinitionKey, state)
 		seed = strings.TrimSuffix(child, "}") + fmt.Sprintf(`,"parentProcessInstanceKey":%q}`, purgeListenerOwnerKey)
 	}
@@ -199,11 +208,18 @@ func (f *purgeListenerCommandFixture) serve(t *testing.T, w http.ResponseWriter,
 	case "GET /v2/process-instances/" + purgeListenerOwnerKey, "GET /v2/process-instances/" + purgeListenerChildKey:
 		key := strings.TrimPrefix(r.URL.Path, "/v2/process-instances/")
 		require.True(t, f.nested || key == purgeListenerOwnerKey)
+		if f.canceled && f.retryCode != 0 && key == purgeListenerOwnerKey && !f.reconciled {
+			f.reconciled = true
+			f.events.Append("reconcile " + rootState)
+		}
 		if f.nested && f.canceled && f.round < 6 {
 			if f.observed == nil {
 				f.observed = make(map[string]string)
 			}
 			f.observed[key] = state
+			if key == purgeListenerOwnerKey {
+				f.observed[key] = rootState
+			}
 		}
 		if f.historyDeleted[key] {
 			f.events.Append("confirm history " + key)
@@ -220,6 +236,10 @@ func (f *purgeListenerCommandFixture) serve(t *testing.T, w http.ResponseWriter,
 		f.events.Append("cancel")
 		if f.failAt == "cancellation" {
 			reject(http.StatusBadRequest)
+			return
+		}
+		if f.retryCode != 0 {
+			reject(f.retryCode)
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -263,7 +283,7 @@ func (f *purgeListenerCommandFixture) serve(t *testing.T, w http.ResponseWriter,
 			return
 		}
 		if f.nested {
-			require.Equal(t, map[string]string{purgeListenerOwnerKey: state, purgeListenerChildKey: state}, f.observed, "each search needs fresh observations of both members")
+			require.Equal(t, map[string]string{purgeListenerOwnerKey: rootState, purgeListenerChildKey: state}, f.observed, "each search needs fresh observations of both members")
 			clear(f.observed)
 		}
 		f.round++
@@ -514,7 +534,7 @@ func TestPurgeSkipListenersCommandHumanOutput(t *testing.T) {
 			{name: "quiet", destination: "configured", suppressed: true, flags: []string{"--verbose", "--quiet"}},
 		} {
 			t.Run(format+"/"+tc.name, func(t *testing.T) {
-				f := &purgeListenerCommandFixture{}
+				f := &purgeListenerCommandFixture{retryCode: http.StatusConflict}
 				server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
 				t.Cleanup(server.Close)
 				args := []string{"--config", definitionDeleteLogConfig(t, server.URL, format, false), "ops", "purge", "all-process-definitions",
@@ -530,9 +550,13 @@ func TestPurgeSkipListenersCommandHumanOutput(t *testing.T) {
 					}
 				}
 				outcome := "cancellation listener: jobKey=701 processInstanceKey=" + purgeListenerOwnerKey + " submission=accepted observation=completed"
+				rootOutcome := "root cancellation: rootKey=" + purgeListenerOwnerKey + " request=failed statusCode=409 observedState=TERMINATED resolution=already_stopped"
+				rootSummary := "root cancellation: confirmed 1 root(s) stopped after a failed request"
 				if tc.suppressed {
 					require.Empty(t, infos, stderr)
 					require.NotContains(t, stderr, outcome)
+					require.NotContains(t, stderr, rootOutcome)
+					require.NotContains(t, stderr, rootSummary)
 				} else if tc.preview {
 					require.Contains(t, infos, "cancellation listener scope: 1 affected process instance(s) across 1 root(s)")
 					require.Contains(t, infos, purgeListenerPreviewNotice)
@@ -540,12 +564,17 @@ func TestPurgeSkipListenersCommandHumanOutput(t *testing.T) {
 				} else {
 					require.Equal(t, 1, strings.Count(stderr, "cancellation listeners: confirmed (2 completed search round(s), 1 attempted, 1 accepted, 1 observed completed)"))
 					require.Contains(t, infos, "process-instance history deletion: submitted")
+					require.Contains(t, infos, rootSummary)
 					if tc.verbose {
 						require.Contains(t, infos, outcome)
+						require.Contains(t, infos, rootOutcome)
 					} else {
 						require.NotContains(t, stderr, "jobKey=701")
+						require.NotContains(t, stderr, rootOutcome)
 					}
 				}
+				require.NotContains(t, stderr, purgeListenerBackendDetail)
+				require.NotContains(t, stderr, server.URL)
 			})
 		}
 	}
@@ -753,12 +782,14 @@ func TestPurgeSkipListenersCommandTrace(t *testing.T) {
 	for _, tc := range []struct {
 		name, version, failAt        string
 		noWait, deferred, workerWins bool
-		exit                         int
+		exit, retryCode              int
 	}{
 		{name: "8.9 wait", version: "8.9"},
 		{name: "8.9 no-wait", version: "8.9", noWait: true},
 		{name: "8.10 wait", version: "8.10"},
 		{name: "8.10 no-wait", version: "8.10", noWait: true},
+		{name: "8.9 retry reconciles a stopped root", version: "8.9", retryCode: http.StatusNotFound, noWait: true},
+		{name: "8.10 retry reconciles after late listeners", version: "8.10", retryCode: http.StatusConflict},
 		{name: "8.10 deferred and worker win", version: "8.10", deferred: true, workerWins: true},
 		{name: "8.9 missing batch", version: "8.9", deferred: true, exit: exitcode.Error},
 		{name: "8.9 missing batch no-wait", version: "8.9", deferred: true, noWait: true, exit: exitcode.Error},
@@ -772,7 +803,7 @@ func TestPurgeSkipListenersCommandTrace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := &purgeListenerCommandFixture{version: tc.version, nested: true, deferred: tc.deferred, failAt: tc.failAt, workerWins: tc.workerWins}
+			f := &purgeListenerCommandFixture{version: tc.version, nested: true, deferred: tc.deferred, failAt: tc.failAt, workerWins: tc.workerWins, retryCode: tc.retryCode}
 			server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
 			t.Cleanup(server.Close)
 			reportName := "trace.json"
@@ -849,6 +880,21 @@ func TestPurgeSkipListenersCommandTrace(t *testing.T) {
 				want = append(want, "complete 702")
 			}
 			want = append(want, "search 5", "search 6")
+			if tc.retryCode != 0 {
+				firstState := "ACTIVE"
+				if tc.retryCode == http.StatusNotFound {
+					firstState = "TERMINATED"
+				}
+				want = slices.Insert(want, 1, "reconcile "+firstState)
+				require.Equal(t, []any{map[string]any{
+					"rootKey": purgeListenerOwnerKey, "request": "failed", "statusCode": float64(tc.retryCode),
+					"observedState": "TERMINATED", "resolution": "already_stopped",
+				}}, listeners["rootOutcomes"])
+				require.Equal(t, listeners, requireJSONObject(t, payload["report"])["listeners"])
+				if tc.noWait {
+					require.Contains(t, audit, fmt.Sprintf("rootKey=%s request=failed statusCode=%d observedState=TERMINATED resolution=already_stopped", purgeListenerOwnerKey, tc.retryCode))
+				}
+			}
 			require.EqualValues(t, 1, listeners["rootCount"])
 			require.EqualValues(t, 2, listeners["instanceCount"])
 			require.EqualValues(t, attempts, listeners["attemptedCount"])

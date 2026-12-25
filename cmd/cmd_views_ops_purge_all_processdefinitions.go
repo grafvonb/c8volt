@@ -54,6 +54,15 @@ func renderOpsPurgeAllProcessDefinitionsListeners(cmd *cobra.Command, result ops
 		return
 	}
 	renderHumanLine(cmd, "cancellation listeners: %s (%s)", listeners.Status, formatOpsPurgeAllProcessDefinitionsListenerCounts(*listeners))
+	reconciled := 0
+	for _, root := range listeners.RootOutcomes {
+		if root.Request == "failed" && root.Resolution == "already_stopped" {
+			reconciled++
+		}
+	}
+	if reconciled > 0 {
+		renderHumanLine(cmd, "root cancellation: confirmed %d root(s) stopped after a failed request", reconciled)
+	}
 	renderOpsPurgeAllProcessDefinitionsListenerItems(cmd, *listeners)
 	if result.Deletion.HistoryStatus != "" {
 		renderHumanLine(cmd, "process-instance history deletion: %s", result.Deletion.HistoryStatus)
@@ -71,9 +80,28 @@ func renderOpsPurgeAllProcessDefinitionsListenerItems(cmd *cobra.Command, listen
 	if !flagVerbose {
 		return
 	}
+	for _, root := range listeners.RootOutcomes {
+		renderHumanLine(cmd, "root cancellation: %s", formatOpsPurgeAllProcessDefinitionsRootOutcome(root))
+	}
 	for _, item := range listeners.Items {
 		renderHumanLine(cmd, "cancellation listener: %s", formatOpsPurgeAllProcessDefinitionsListenerItem(item))
 	}
+}
+
+// formatOpsPurgeAllProcessDefinitionsRootOutcome keeps verbose and Markdown evidence aligned.
+func formatOpsPurgeAllProcessDefinitionsRootOutcome(root ops.PurgeRootOutcome) string {
+	out := fmt.Sprintf("rootKey=%s request=%s", root.RootKey, root.Request)
+	if root.StatusCode != 0 {
+		out += fmt.Sprintf(" statusCode=%d", root.StatusCode)
+	}
+	if root.ObservedState != "" {
+		out += " observedState=" + root.ObservedState
+	}
+	out += " resolution=" + root.Resolution
+	if root.Reason != "" {
+		out += " reason=" + root.Reason
+	}
+	return out
 }
 
 // formatOpsPurgeAllProcessDefinitionsListenerItem projects typed evidence for verbose and audit views.
