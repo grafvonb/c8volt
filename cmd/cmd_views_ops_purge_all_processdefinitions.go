@@ -6,9 +6,11 @@ package cmd
 import (
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 
+	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/ops"
 	"github.com/grafvonb/c8volt/c8volt/process"
 	"github.com/spf13/cobra"
@@ -422,6 +424,7 @@ func renderOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Lo
 func formatOpsPurgeAllProcessDefinitionsListenerFailure(result ops.AllProcessDefinitionsPurgeResult, err error) string {
 	listeners := *result.Listeners
 	stage := "pre-deletion checks"
+	reason := boundedCommandFailureReason(ferrors.PurgeDiagnosticCause(err))
 	switch listeners.Blocker {
 	case "invalid_controls", "invalid_approval", "incomplete_scope", "planning_interrupted":
 		stage = "scope planning"
@@ -429,6 +432,20 @@ func formatOpsPurgeAllProcessDefinitionsListenerFailure(result ops.AllProcessDef
 		stage = "history capability check"
 	case "root_cancellation":
 		stage = "root cancellation"
+		var expired, activeAfterNotFound int
+		for _, root := range listeners.RootOutcomes {
+			switch {
+			case root.Reason == "deadline_exceeded":
+				expired++
+			case root.Reason == "root_not_stopped" && root.StatusCode == http.StatusNotFound:
+				activeAfterNotFound++
+			}
+		}
+		if expired > 0 {
+			reason = fmt.Sprintf("%d approved root(s) still active at the purge deadline; check cancellation before retrying", expired)
+		} else if activeAfterNotFound > 0 {
+			reason = fmt.Sprintf("%d approved root(s) not stopped after HTTP 404; check cancellation before retrying", activeAfterNotFound)
+		}
 	case "instance_state":
 		stage = "instance state check"
 	case "listener_search":
@@ -446,5 +463,5 @@ func formatOpsPurgeAllProcessDefinitionsListenerFailure(result ops.AllProcessDef
 	}
 	deletion := fmt.Sprintf("deletion requests started (history %t, definitions %d)", result.Deletion.HistoryStarted, len(result.Deletion.Items))
 	return fmt.Sprintf("process-definition purge failed during %s (%s). %s. %s", stage,
-		formatOpsPurgeAllProcessDefinitionsListenerCounts(listeners), deletion, boundedCommandFailureReason(err))
+		formatOpsPurgeAllProcessDefinitionsListenerCounts(listeners), deletion, reason)
 }

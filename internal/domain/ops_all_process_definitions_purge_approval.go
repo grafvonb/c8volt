@@ -9,6 +9,23 @@ import (
 	"github.com/grafvonb/c8volt/toolx"
 )
 
+// PurgeRootCancellationFailure separates the blocking cause from related
+// request and observation errors that still belong in diagnostic evidence.
+type PurgeRootCancellationFailure struct {
+	Primary error
+	Related error
+}
+
+// Error retains both the primary cause and its related evidence for machine output.
+func (e *PurgeRootCancellationFailure) Error() string {
+	return e.Primary.Error() + "\n" + e.Related.Error()
+}
+
+// Unwrap preserves the individual causes for diagnostic consumers.
+func (e *PurgeRootCancellationFailure) Unwrap() []error {
+	return []error{e.Primary, e.Related}
+}
+
 // PurgeListenerReport records the approved impact and subsequent listener phase evidence.
 type PurgeListenerReport struct {
 	Status                 OpsWorkflowStepStatus

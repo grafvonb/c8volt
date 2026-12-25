@@ -297,6 +297,97 @@ func TestPurgeSkipListenersRootReportsRejectMissingEvidence(t *testing.T) {
 	}
 }
 
+// TestPurgeSkipListenersReconciliationRejectsUnprovenRoots checks that only a
+// marked POST and an admissible exact-key observation can reach listener work.
+func TestPurgeSkipListenersReconciliationRejectsUnprovenRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		status       int
+		cause, extra error
+		unmarked     bool
+		state        d.State
+		read         func(*d.ProcessInstance) error
+	}{
+		{name: "404 still active", status: 404, cause: d.ErrNotFound, reason: "root_not_stopped", state: d.StateActive},
+		{name: "409 suspended", status: 409, cause: d.ErrConflict, reason: "root_not_stopped", state: d.StateSuspended},
+		{name: "409 unknown", status: 409, cause: d.ErrConflict, extra: d.ErrMalformedResponse, reason: "observation_failed", state: d.StateUnknown},
+		{name: "409 identity change", status: 409, cause: d.ErrConflict, extra: d.ErrMalformedResponse, reason: "observation_failed",
+			read: func(row *d.ProcessInstance) error { row.TenantId = "different"; return nil }},
+		{name: "409 unreadable", status: 409, cause: d.ErrConflict, extra: d.ErrForbidden, reason: "observation_failed",
+			read: func(*d.ProcessInstance) error { return d.ErrForbidden }},
+		{name: "GET 404", status: 404, cause: d.ErrNotFound, unmarked: true, reason: "cancellation_failed"},
+		{name: "non-POST 409", status: 409, cause: d.ErrConflict, unmarked: true, reason: "cancellation_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPurgeListenerFixture(t)
+			f.scripts[0].state = tc.state
+			if tc.read != nil {
+				f.readState = func(_ context.Context, row *d.ProcessInstance) error { return tc.read(row) }
+			}
+			cause := httpc.WithHTTPStatus(tc.cause, tc.status)
+			resp := d.CancelResponse{}
+			if !tc.unmarked {
+				resp.PostAttempted = true
+				cause = common.MarkPurgeRootCancellationRequestFailure("101", cause)
+			}
+			f.cancelRoot = func(context.Context, string) (d.CancelResponse, error) { return resp, cause }
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			f.deadline, _ = ctx.Deadline()
+			out, err := f.svc.coordinatePurgeCancellationListeners(ctx, f.scope, d.AllProcessDefinitionsPurgeRequest{Workers: 1, NoWait: true})
+			require.ErrorIs(t, err, cause)
+			if tc.extra != nil {
+				require.ErrorIs(t, err, tc.extra)
+			}
+			require.Nil(t, out.families)
+			require.Equal(t, "root_cancellation", out.report.Blocker)
+			want := d.PurgeRootOutcome{RootKey: "101", Request: "failed", Resolution: "blocked", Reason: tc.reason}
+			calls := []string{"cancel 101"}
+			if !tc.unmarked {
+				want.StatusCode = tc.status
+				calls = append(calls, "state 101")
+			}
+			if tc.extra == nil && !tc.unmarked {
+				want.ObservedState = tc.state
+			}
+			require.Equal(t, []d.PurgeRootOutcome{want}, out.report.RootOutcomes)
+			require.Equal(t, calls, f.orderedCalls())
+		})
+	}
+}
+
+// TestPurgeSkipListenersDefinitiveRootFailureKeepsFailFast verifies that a
+// reconcilable first failure does not hide an ordinary second root failure.
+func TestPurgeSkipListenersDefinitiveRootFailureKeepsFailFast(t *testing.T) {
+	f := newPurgeListenerFixture(t)
+	for _, key := range []string{"103", "104"} {
+		f.scope.Families = append(f.scope.Families, d.ProcessInstanceMutationFamily{
+			RootKey: key, Keys: typex.Keys{key}, Items: []d.ProcessInstance{{Key: key, ProcessDefinitionKey: "20", TenantId: "tenant"}},
+		})
+	}
+	f.scripts[0].state = d.StateActive
+	conflict := common.MarkPurgeRootCancellationRequestFailure("101", httpc.WithHTTPStatus(d.ErrConflict, 409))
+	f.cancelRoot = func(_ context.Context, key string) (d.CancelResponse, error) {
+		if key == "101" {
+			return d.CancelResponse{PostAttempted: true}, conflict
+		}
+		return d.CancelResponse{PostAttempted: true, StatusCode: 403}, d.ErrForbidden
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	f.deadline, _ = ctx.Deadline()
+	out, err := f.svc.coordinatePurgeCancellationListeners(ctx, f.scope, d.AllProcessDefinitionsPurgeRequest{Workers: 1, FailFast: true})
+	require.ErrorIs(t, err, d.ErrForbidden)
+	require.ErrorIs(t, err, conflict)
+	require.Equal(t, "root_cancellation", out.report.Blocker)
+	require.Equal(t, []d.PurgeRootOutcome{
+		{RootKey: "101", Request: "failed", StatusCode: 409, ObservedState: d.StateActive, Resolution: "unresolved"},
+		{RootKey: "103", Request: "failed", StatusCode: 403, Resolution: "blocked", Reason: "cancellation_failed"},
+		{RootKey: "104", Request: "not_started", Resolution: "blocked", Reason: "missing_result"},
+	}, out.report.RootOutcomes)
+	require.Equal(t, []string{"cancel 101", "cancel 103", "state 101"}, f.orderedCalls())
+}
+
 // TestPurgeSkipListenersCoordinatorReconcilesMixedRoots proves that a late job
 // after an active 409 does not erase the separate 404 and accepted outcomes.
 func TestPurgeSkipListenersCoordinatorReconcilesMixedRoots(t *testing.T) {

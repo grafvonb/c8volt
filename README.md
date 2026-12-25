@@ -183,6 +183,8 @@ On retry, a root cancellation request that returns 404 or 409 can be reconciled
 if a fresh read confirms that the approved root is absent or stopped. A 409 for
 the same still-active root can continue scoped listener handling while the
 purge waits for it to stop. Neither response counts as an accepted request.
+A still-active root after a 404, or an unresolved 409 at the purge deadline,
+blocks deletion even with `--no-wait`.
 
 ```bash
 c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run

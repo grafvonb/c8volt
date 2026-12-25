@@ -106,7 +106,10 @@ func (f *purgeListenerCommandFixture) serve(t *testing.T, w http.ResponseWriter,
 		state = "TERMINATED"
 	}
 	rootState := state
-	if f.canceled && f.retryCode == http.StatusNotFound {
+	if f.canceled && f.failAt == "root deadline" {
+		rootState = "ACTIVE"
+	}
+	if f.canceled && f.retryCode == http.StatusNotFound && f.failAt != "active 404" {
 		rootState = "TERMINATED"
 	}
 	row := opsAllProcessDefinitionsPurgeProcessInstanceJSON(purgeListenerOwnerKey, purgeListenerOwnerKey, purgeListenerDefinitionKey, rootState)
@@ -211,6 +214,10 @@ func (f *purgeListenerCommandFixture) serve(t *testing.T, w http.ResponseWriter,
 		if f.canceled && f.retryCode != 0 && key == purgeListenerOwnerKey && !f.reconciled {
 			f.reconciled = true
 			f.events.Append("reconcile " + rootState)
+			if f.failAt == "unreadable root" {
+				reject(http.StatusForbidden)
+				return
+			}
 		}
 		if f.nested && f.canceled && f.round < 6 {
 			if f.observed == nil {
@@ -320,6 +327,8 @@ func (f *purgeListenerCommandFixture) serve(t *testing.T, w http.ResponseWriter,
 			page(job("701", "CREATED"))
 		case f.round == 2 && f.rejectJobs:
 			page(job("702", "CREATED"), job("703", "CREATED"))
+		case f.failAt == "root deadline":
+			write(empty)
 		case f.round == 2:
 			write(empty)
 		default:
@@ -588,17 +597,19 @@ func TestPurgeSkipListenersCommandFailureOutput(t *testing.T) {
 			name                      string
 			flags                     []string
 			configDebug, debug, quiet bool
+			verbose, warn             bool
 			machine                   bool
 		}{
 			{name: "normal"},
-			{name: "verbose", flags: []string{"--verbose"}},
-			{name: "quiet", flags: []string{"--quiet"}, quiet: true},
+			{name: "verbose", flags: []string{"--verbose"}, verbose: true},
+			{name: "quiet", flags: []string{"--verbose", "--quiet"}, quiet: true},
+			{name: "WARN", flags: []string{"--verbose", "--log-level", "warn"}, warn: true},
 			{name: "debug flag", flags: []string{"--debug"}, debug: true},
 			{name: "configured debug", configDebug: true, debug: true},
 			{name: "quiet JSON", flags: []string{"--quiet", "--json"}, quiet: true, machine: true},
 		} {
 			t.Run(format+"/"+tc.name, func(t *testing.T) {
-				f := &purgeListenerCommandFixture{rejectJobs: true}
+				f := &purgeListenerCommandFixture{rejectJobs: true, retryCode: http.StatusConflict}
 				server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
 				t.Cleanup(server.Close)
 				reportPath := filepath.Join(t.TempDir(), "failed.json")
@@ -610,15 +621,18 @@ func TestPurgeSkipListenersCommandFailureOutput(t *testing.T) {
 				}
 				stdout, stderr, err := runDefinitionDeleteTerminal(t, append(args, tc.flags...), destination, nil)
 				requirePurgeListenerExit(t, err, exitcode.InvalidArgs, stdout+stderr)
-				require.Equal(t, []string{"cancel", "search 1", "complete 701", "search 2", "complete 702", "complete 703"}, f.events.Snapshot())
-				var errors, debug []string
+				require.Equal(t, []string{"cancel", "reconcile ACTIVE", "search 1", "complete 701", "search 2", "complete 702", "complete 703"}, f.events.Snapshot())
+				var errors, debug, infos []string
 				for _, record := range bulkCompletionDiagnosticRecords(t, stderr, format) {
 					switch record[0] {
 					case "ERROR":
 						errors = append(errors, record[1])
 					case "DEBUG":
 						debug = append(debug, record[1])
-					case "INFO", "WARN":
+					case "INFO":
+						require.False(t, tc.quiet || tc.warn)
+						infos = append(infos, record[1])
+					case "WARN":
 						require.False(t, tc.quiet)
 					default:
 						t.Errorf("unexpected severity %s", record[0])
@@ -629,6 +643,8 @@ func TestPurgeSkipListenersCommandFailureOutput(t *testing.T) {
 				}
 				if tc.debug {
 					require.Contains(t, strings.Join(debug, "\n"), "POST /v2/jobs/702/completion")
+					require.Contains(t, strings.Join(debug, "\n"), "POST /v2/process-instances/"+purgeListenerOwnerKey+"/cancellation")
+					require.Contains(t, strings.Join(debug, "\n"), "status=409")
 					require.Contains(t, strings.Join(debug, "\n"), "status=400")
 				} else {
 					require.Empty(t, debug)
@@ -641,6 +657,8 @@ func TestPurgeSkipListenersCommandFailureOutput(t *testing.T) {
 				listeners := requireJSONObject(t, audit["listeners"])
 				require.Equal(t, "blocked", listeners["status"])
 				require.Equal(t, "listener_completion", listeners["blocker"])
+				require.Equal(t, []any{map[string]any{"rootKey": purgeListenerOwnerKey, "request": "failed", "statusCode": float64(409),
+					"observedState": "ACTIVE", "resolution": "unresolved"}}, listeners["rootOutcomes"])
 				require.EqualValues(t, 3, listeners["attemptedCount"])
 				require.EqualValues(t, 1, listeners["acceptedCount"])
 				require.EqualValues(t, 1, listeners["observedCompletedCount"])
@@ -673,9 +691,109 @@ func TestPurgeSkipListenersCommandFailureOutput(t *testing.T) {
 				} else {
 					require.Empty(t, stdout)
 					require.Equal(t, []string{"process-definition purge failed during listener completion (2 completed search round(s), 3 attempted, 1 accepted, 1 observed completed). deletion requests started (history false, definitions 0). gateway HTTP 400: request rejected; check the selected profile and service configuration"}, errors)
+					row := "root cancellation: rootKey=" + purgeListenerOwnerKey + " request=failed statusCode=409 observedState=ACTIVE resolution=unresolved"
+					if tc.verbose {
+						require.Contains(t, infos, row)
+					} else {
+						require.NotContains(t, stderr, row)
+					}
 				}
 			})
 		}
+	}
+}
+
+// TestPurgeSkipListenersCommandDefinitiveRootFailure preserves the original
+// POST class, even when the fresh read has a different failure class.
+func TestPurgeSkipListenersCommandDefinitiveRootFailure(t *testing.T) {
+	for _, tc := range []struct {
+		scenario, class, reason string
+		status, exit            int
+	}{
+		{"active 404", "not_found", "root_not_stopped", http.StatusNotFound, exitcode.NotFound},
+		{"unreadable root", "conflict", "observation_failed", http.StatusConflict, exitcode.Conflict},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			f := &purgeListenerCommandFixture{retryCode: tc.status, failAt: tc.scenario}
+			server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
+			stdout, stderr, err := runPurgeListenerSubprocess(t, writeTestConfigForVersion(t, server.URL, "8.10"), []string{
+				"ops", "purge", "apd", "--key", purgeListenerDefinitionKey, "--force", "--skip-listeners", "--no-wait", "--auto-confirm", "--json", "--quiet",
+			})
+			requirePurgeListenerExit(t, err, tc.exit, stdout+stderr)
+			require.Empty(t, stderr)
+			envelope, payload := purgeListenerCommandPayload(t, stdout, "failed")
+			require.Equal(t, tc.class, envelope["class"])
+			require.Equal(t, []string{"cancel", "reconcile ACTIVE"}, f.events.Snapshot())
+			listeners := requireJSONObject(t, payload["listeners"])
+			require.Equal(t, "root_cancellation", listeners["blocker"])
+			root := map[string]any{"rootKey": purgeListenerOwnerKey, "request": "failed", "statusCode": float64(tc.status),
+				"resolution": "blocked", "reason": tc.reason}
+			if tc.status == http.StatusNotFound {
+				root["observedState"] = "ACTIVE"
+			}
+			require.Equal(t, []any{root}, listeners["rootOutcomes"])
+			deletion := requireJSONObject(t, payload["deletion"])
+			require.NotContains(t, deletion, "historyStarted")
+			require.NotContains(t, deletion, "items")
+		})
+	}
+}
+
+// TestPurgeSkipListenersCommandRootDeadline verifies both output modes retain
+// partial work and use the timeout exit, not the earlier conflict exit.
+func TestPurgeSkipListenersCommandRootDeadline(t *testing.T) {
+	for _, mode := range []string{"human", "JSON"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := &purgeListenerCommandFixture{retryCode: http.StatusConflict, failAt: "root deadline"}
+			server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
+			reportPath := filepath.Join(t.TempDir(), "deadline.json")
+			args := []string{"ops", "purge", "apd", "--key", purgeListenerDefinitionKey, "--force", "--skip-listeners",
+				"--no-wait", "--auto-confirm", "--quiet", "--report-file", reportPath}
+			if mode == "JSON" {
+				args = append(args, "--json")
+			}
+			stdout, stderr, err := testx.RunCmdSubprocessSeparate(t, "TestOpsPurgeAllProcessDefinitionsCommandHelper", map[string]string{
+				"C8VOLT_TEST_CONFIG":                definitionDeleteLogConfig(t, server.URL, "json", false),
+				"C8VOLT_TEST_ALL_PD_PURGE_ARGS":     marshalOpsPurgeAllProcessDefinitionsArgsForEnv(t, args),
+				"C8VOLT_TEST_ALL_PD_PURGE_DEADLINE": "5s",
+			})
+			requirePurgeListenerExit(t, err, exitcode.Timeout, stdout+stderr)
+			events := f.events.Snapshot()
+			require.GreaterOrEqual(t, len(events), 5)
+			require.Equal(t, []string{"cancel", "reconcile ACTIVE", "search 1", "complete 701"}, events[:4])
+			for _, event := range events[4:] {
+				require.True(t, strings.HasPrefix(event, "search "), event)
+			}
+			var audit map[string]any
+			require.NoError(t, json.Unmarshal([]byte(readReportFile(t, reportPath)), &audit))
+			listeners := requireJSONObject(t, audit["listeners"])
+			deletion := requireJSONObject(t, audit["deletion"])
+			require.NotContains(t, deletion, "historyStarted")
+			require.NotContains(t, deletion, "items")
+			require.Equal(t, "root_cancellation", listeners["blocker"])
+			require.EqualValues(t, 1, listeners["attemptedCount"])
+			require.EqualValues(t, 1, listeners["observedCompletedCount"])
+			require.Equal(t, []any{map[string]any{"rootKey": purgeListenerOwnerKey, "request": "failed", "statusCode": float64(409),
+				"observedState": "ACTIVE", "resolution": "unresolved", "reason": "deadline_exceeded"}}, listeners["rootOutcomes"])
+			if mode == "JSON" {
+				require.Empty(t, stderr)
+				envelope, payload := purgeListenerCommandPayload(t, stdout, "failed")
+				require.Equal(t, "timeout", envelope["class"])
+				require.Contains(t, fmt.Sprint(envelope["detail"]), purgeListenerBackendDetail)
+				require.Equal(t, listeners, payload["listeners"])
+				require.Equal(t, deletion, payload["deletion"])
+			} else {
+				require.Empty(t, stdout)
+				require.Equal(t, [][2]string{{"ERROR", fmt.Sprintf(
+					"process-definition purge failed during root cancellation (%.0f completed search round(s), 1 attempted, 1 accepted, 1 observed completed). deletion requests started (history false, definitions 0). 1 approved root(s) still active at the purge deadline; check cancellation before retrying",
+					listeners["rounds"],
+				)}}, bulkCompletionDiagnosticRecords(t, stderr, "json"))
+				for _, transport := range []string{server.URL, "POST", "body-only-secret", "private.invalid", "token=password"} {
+					require.NotContains(t, stderr, transport)
+				}
+			}
+		})
 	}
 }
 

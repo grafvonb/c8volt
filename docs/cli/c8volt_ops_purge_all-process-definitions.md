@@ -11,24 +11,21 @@ Purge all selected process definitions
 
 Delete selected process definitions and associated history.
 
-Select versions by key or the same filters as get process-definition.
-Unfinished instances block deletion. With --force, cancel affected roots, wait
-for unfinished work to drain, then delete instance history and definitions.
+Unfinished instances block deletion. With --force, cancel affected roots and wait
+for unfinished work to drain before deletion.
 Suspended instances count as unfinished on c8.10+.
 
-With --force, --skip-listeners completes pending CANCELING jobs of kind
-TASK_LISTENER on the approved instances. Completing them skips their handler logic.
-Cancellation can create more listener jobs after the preview. On retry, a root
-cancellation request that returns 404 or 409 can be reconciled if a fresh read
-confirms that root is absent or stopped. A 409 for the same still-active root
-can continue scoped listener handling while cancellation remains unresolved.
-Before deletion, the approved family must stop. A fresh complete listener search
-must find no pending jobs, all targeted outcomes must be resolved, and the
-selected definitions must have no unfinished instances. Only explicit --no-wait
-skips deletion confirmation.
+With --force, --skip-listeners completes approved CANCELING TASK_LISTENER jobs and
+skips their handler logic. Cancellation can create more jobs after preview.
+On retry, a fresh read can confirm a root stopped or absent after a 404 or 409.
+A 409 on the same active root allows scoped listener work, but a still-active
+404 or unresolved 409 at the deadline blocks deletion.
 
-Use --dry-run to review the affected families and --report-file to save an audit
-report. Use --auto-confirm for unattended execution.
+Before deletion, approved instances must stop, a fresh complete listener search
+must find no pending jobs, targeted outcomes must be resolved, and selected
+definitions must drain. --no-wait skips deletion confirmation only.
+
+Use --dry-run to review affected families and --report-file to save an audit.
 
 ```
 c8volt ops purge all-process-definitions [flags]

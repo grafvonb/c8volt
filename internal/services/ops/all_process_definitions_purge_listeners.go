@@ -33,16 +33,17 @@ type purgeCancellationEvidence struct {
 // purgeCancellationRun keeps the approved identities and the first-selection
 // order of handled jobs. Each round discards its search and execution batches.
 type purgeCancellationRun struct {
-	evidence  purgeCancellationEvidence
-	jobIndex  map[string]int
-	rootIndex map[string]int
-	owners    map[string]string
-	members   []d.ProcessInstance
-	keys      []string
-	tenant    string
-	workers   int
-	request   d.AllProcessDefinitionsPurgeRequest
-	options   []services.CallOption
+	evidence      purgeCancellationEvidence
+	jobIndex      map[string]int
+	rootIndex     map[string]int
+	rootConflicts map[string]error
+	owners        map[string]string
+	members       []d.ProcessInstance
+	keys          []string
+	tenant        string
+	workers       int
+	request       d.AllProcessDefinitionsPurgeRequest
+	options       []services.CallOption
 }
 
 // coordinatePurgeCancellationListeners runs the safety checks on a validated,
@@ -105,8 +106,13 @@ func (s *Service) coordinatePurgeCancellationListeners(ctx context.Context, scop
 		return poller.JobPollStatus{Success: done, Message: run.evidence.report.Blocker}, err
 	})
 	run.finishListenerCounts()
+	if ctx.Err() == context.DeadlineExceeded && (err == nil || purgeOnlyDeadline(err)) {
+		if expired := run.purgeRootDeadlineFailure(); expired != nil {
+			return run.evidence, expired
+		}
+	}
 	if err = errors.Join(err, ctx.Err()); err != nil {
-		return run.evidence, err
+		return run.evidence, run.withUnresolvedRootEvidence(err)
 	}
 	// Copy only the final states back to the approved, parent-first graph.
 	families := slices.Clone(scope.Families)
@@ -158,10 +164,15 @@ func (s *Service) reconcilePurgeCancellationRoots(ctx context.Context, roots typ
 	started := slices.ContainsFunc(results, func(result pisvc.RootCancellationResult) bool { return result.OperationStarted })
 	if started {
 		run.rootIndex = make(map[string]int, len(roots))
+		run.rootConflicts = make(map[string]error)
 		run.evidence.report.RootOutcomes = make([]d.PurgeRootOutcome, len(roots))
 	}
 	incomplete := len(results) != len(roots)
-	var reconciliationErr error
+	var primary, related error
+	batchHasFailure := batchErr != nil && batchErr != ctx.Err()
+	if batchHasFailure {
+		primary = batchErr
+	}
 	for i, key := range roots {
 		out := d.PurgeRootOutcome{
 			RootKey: key, Request: d.PurgeRootNotStarted, Resolution: d.PurgeRootBlocked, Reason: "missing_result",
@@ -171,8 +182,15 @@ func (s *Service) reconcilePurgeCancellationRoots(ctx context.Context, roots typ
 		} else {
 			var err error
 			out, err = s.reconcilePurgeCancellationRoot(ctx, facts[key], results[i], run.options)
-			if batchErr == nil || results[i].RequestProvenance != nil {
-				reconciliationErr = errors.Join(reconciliationErr, err)
+			if out.StatusCode == http.StatusConflict && results[i].RequestProvenance != nil && err == nil {
+				run.rootConflicts[key] = results[i].RequestError
+			}
+			if err != nil && (!batchHasFailure || results[i].RequestProvenance != nil) {
+				if primary == nil {
+					primary = err
+				} else {
+					related = errors.Join(related, err)
+				}
 			}
 		}
 		if started {
@@ -180,10 +198,39 @@ func (s *Service) reconcilePurgeCancellationRoots(ctx context.Context, roots typ
 			run.evidence.report.RootOutcomes[i] = out
 		}
 	}
-	if incomplete && batchErr == nil && ctx.Err() == nil {
-		batchErr = fmt.Errorf("%w: incomplete root cancellation results", d.ErrMalformedResponse)
+	if incomplete && primary == nil && ctx.Err() == nil {
+		primary = fmt.Errorf("%w: incomplete root cancellation results", d.ErrMalformedResponse)
 	}
-	return errors.Join(batchErr, reconciliationErr, ctx.Err())
+	if primary == nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			if expired := run.purgeRootDeadlineFailure(); expired != nil {
+				return expired
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return run.withUnresolvedRootEvidence(err)
+		}
+		return nil
+	}
+	if err := ctx.Err(); err != nil && !errors.Is(primary, err) && !errors.Is(related, err) {
+		related = errors.Join(related, err)
+	}
+	if related != nil {
+		primary = &d.PurgeRootCancellationFailure{Primary: primary, Related: related}
+	}
+	return run.withUnresolvedRootEvidence(primary)
+}
+
+// purgeRootDeadlineFailure annotates expiry only when a marked POST still has
+// no valid stopped observation.
+func (run *purgeCancellationRun) purgeRootDeadlineFailure() error {
+	if related := run.unresolvedPurgeRootCauses("deadline_exceeded"); related != nil {
+		run.evidence.report.Blocker = "root_cancellation"
+		return &d.PurgeRootCancellationFailure{
+			Primary: fmt.Errorf("root cancellation remains unresolved: %w", context.DeadlineExceeded), Related: related,
+		}
+	}
+	return nil
 }
 
 // reconcilePurgeCancellationRoot treats the fresh observation as evidence of state, not POST acceptance.
@@ -211,12 +258,12 @@ func (s *Service) reconcilePurgeCancellationRoot(ctx context.Context, approved d
 	out.StatusCode = provenance.StatusCode
 	if err := ctx.Err(); err != nil {
 		out.Reason = "observation_interrupted"
-		return out, err
+		return out, &d.PurgeRootCancellationFailure{Primary: result.RequestError, Related: err}
 	}
 	state, err := s.observePurgeCancellationMember(ctx, approved, opts)
 	if err != nil {
 		out.Reason = "observation_failed"
-		return out, errors.Join(result.RequestError, err)
+		return out, &d.PurgeRootCancellationFailure{Primary: result.RequestError, Related: err}
 	}
 	out.ObservedState = state
 	switch {
@@ -229,6 +276,43 @@ func (s *Service) reconcilePurgeCancellationRoot(ctx context.Context, approved d
 		return out, result.RequestError
 	}
 	return out, nil
+}
+
+// purgeOnlyDeadline distinguishes deadline interruption from a definitive
+// round failure that happened to arrive as the shared context expired.
+func purgeOnlyDeadline(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		children := e.Unwrap()
+		return len(children) > 0 && !slices.ContainsFunc(children, func(child error) bool { return !purgeOnlyDeadline(child) })
+	case interface{ Unwrap() error }:
+		return purgeOnlyDeadline(e.Unwrap())
+	default:
+		return errors.Is(err, context.DeadlineExceeded)
+	}
+}
+
+// unresolvedPurgeRootCauses excludes reconciled POST failures from the error
+// while retaining why a still-active root could not be confirmed stopped.
+func (run *purgeCancellationRun) unresolvedPurgeRootCauses(reason string) error {
+	var causes []error
+	for i := range run.evidence.report.RootOutcomes {
+		root := &run.evidence.report.RootOutcomes[i]
+		if root.Resolution == d.PurgeRootUnresolved {
+			root.Reason = reason
+			causes = append(causes, run.rootConflicts[root.RootKey])
+		}
+	}
+	return errors.Join(causes...)
+}
+
+// withUnresolvedRootEvidence preserves earlier POST failures without letting
+// them override the error that actually stopped the purge.
+func (run *purgeCancellationRun) withUnresolvedRootEvidence(primary error) error {
+	if related := run.unresolvedPurgeRootCauses(""); related != nil {
+		return &d.PurgeRootCancellationFailure{Primary: primary, Related: related}
+	}
+	return primary
 }
 
 // checkPurgeCancellationRound orders family reads, exhaustive job proof and
@@ -310,10 +394,15 @@ func (s *Service) observePurgeCancellationMembers(ctx context.Context, run *purg
 		if index, ok := run.rootIndex[run.members[i].Key]; ok {
 			root := &run.evidence.report.RootOutcomes[index]
 			root.ObservedState = state
-			if root.Request == d.PurgeRootFailed && root.StatusCode == http.StatusConflict {
-				root.Resolution = d.PurgeRootUnresolved
-				if state.IsTerminal() {
+			if cause, tracked := run.rootConflicts[root.RootKey]; tracked {
+				switch {
+				case state.IsTerminal():
 					root.Resolution = d.PurgeRootAlreadyStopped
+				case state == d.StateActive:
+					root.Resolution = d.PurgeRootUnresolved
+				default:
+					root.Resolution, root.Reason = d.PurgeRootBlocked, "root_not_stopped"
+					err = errors.Join(err, cause)
 				}
 			}
 		}

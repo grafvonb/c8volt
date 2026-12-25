@@ -1359,7 +1359,8 @@ func TestOpsPurgeAllProcessDefinitionsAcceptsFullHistoryCapabilityVersionsBefore
 	}
 }
 
-// TestOpsPurgeAllProcessDefinitionsCommandHelper runs all-process-definitions purge command subprocess cases.
+// TestOpsPurgeAllProcessDefinitionsCommandHelper executes the command only in a
+// test subprocess, optionally with an isolated cancellation deadline.
 func TestOpsPurgeAllProcessDefinitionsCommandHelper(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
@@ -1404,6 +1405,13 @@ func TestOpsPurgeAllProcessDefinitionsCommandHelper(t *testing.T) {
 	root.SetErr(errWriter)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	if value := os.Getenv("C8VOLT_TEST_ALL_PD_PURGE_DEADLINE"); value != "" {
+		timeout, err := time.ParseDuration(value)
+		require.NoError(t, err)
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, timeout)
+		defer stop()
+	}
 	if url := os.Getenv("C8VOLT_TEST_ALL_PD_PURGE_INTERRUPT_URL"); url != "" {
 		go func() {
 			client := &http.Client{Timeout: 15 * time.Second}

@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-52-g0e9e0115-dirty`, commit `0e9e0115`, built `2026-12-25T16:03:25Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-53-g84916c1c-dirty`, commit `84916c1c`, built `2026-12-25T16:22:15Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
@@ -189,6 +189,8 @@ On retry, a root cancellation request that returns 404 or 409 can be reconciled
 if a fresh read confirms that the approved root is absent or stopped. A 409 for
 the same still-active root can continue scoped listener handling while the
 purge waits for it to stop. Neither response counts as an accepted request.
+A still-active root after a 404, or an unresolved 409 at the purge deadline,
+blocks deletion even with `--no-wait`.
 
 ```bash
 c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run

@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	"github.com/grafvonb/c8volt/internal/services/common"
+	"github.com/grafvonb/c8volt/internal/services/httpc"
 	pdsvc "github.com/grafvonb/c8volt/internal/services/processdefinition"
 	pitraversal "github.com/grafvonb/c8volt/internal/services/processinstance/traversal"
 	rsvc "github.com/grafvonb/c8volt/internal/services/resource"
@@ -1520,6 +1523,7 @@ func TestPurgeSkipListenersDefinitionDispatch(t *testing.T) {
 					return d.ProcessDefinition{Key: key, TenantId: tenant, Statistics: &d.ProcessDefinitionStatistics{}}, nil
 				},
 			}
+
 			var dispatched typex.Keys
 			resource := stubResourceAPI{delete: func(_ context.Context, key string, _ ...services.CallOption) (d.ResourceDeleteResponse, error) {
 				dispatched = append(dispatched, key)
@@ -1561,6 +1565,75 @@ func TestPurgeSkipListenersDefinitionDispatch(t *testing.T) {
 			require.Len(t, result.Deletion.Items, 2)
 			require.Equal(t, "30", result.Deletion.Items[1].Key)
 			require.False(t, result.Deletion.Items[1].Ok)
+		})
+	}
+}
+
+// TestPurgeSkipListenersUnresolvedRootBlocksDeletion checks that partial work
+// survives both deadline expiry and a definitive later-stage error.
+func TestPurgeSkipListenersUnresolvedRootBlocksDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, blocker, reason string
+		pageErr, want         error
+		noWait                bool
+		observed              int
+	}{
+		{name: "deadline", blocker: "root_cancellation", reason: "deadline_exceeded", want: context.DeadlineExceeded, noWait: true, observed: 1},
+		{name: "later search", blocker: "listener_search", pageErr: d.ErrNotFound, want: d.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newPurgeListenerFixture(t)
+				conflict := common.MarkPurgeRootCancellationRequestFailure("101", httpc.WithHTTPStatus(d.ErrConflict, 409))
+				f.cancelRoot = func(context.Context, string) (d.CancelResponse, error) {
+					return d.CancelResponse{PostAttempted: true}, conflict
+				}
+				f.scripts = []purgeListenerRoundFixture{
+					{state: d.StateActive, jobs: []d.Job{purgeListenerJob("701", "102", "CREATED")}},
+					{state: d.StateActive, pageErr: tc.pageErr},
+				}
+				f.readJob = func(_ context.Context, key string, attempt int) (d.Job, error) {
+					state := "CREATED"
+					if attempt > 1 {
+						state = "COMPLETED"
+					}
+					return purgeListenerJob(key, "102", state), nil
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				f.deadline, _ = ctx.Deadline()
+				// Neither deletion port may be reached even when confirmation is skipped.
+				pi := f.svc.piAPI.(purgeListenerInstancePort)
+				pi.deleteProcessInstance = func(ctx context.Context, key string, _ ...services.CallOption) (d.DeleteResponse, error) {
+					f.record(ctx, "delete history "+key)
+					t.Error("unexpected history deletion")
+					return d.DeleteResponse{}, d.ErrInternal
+				}
+				f.svc.piAPI = pi
+				f.svc.resourceAPI = stubResourceAPI{delete: func(context.Context, string, ...services.CallOption) (d.ResourceDeleteResponse, error) {
+					t.Error("unexpected definition deletion")
+					return d.ResourceDeleteResponse{}, d.ErrInternal
+				}}
+				result := newAllProcessDefinitionsPurgeResult(d.AllProcessDefinitionsPurgeRequest{
+					SkipListeners: true, Force: true, NoWait: tc.noWait, FailFast: true, Workers: 1,
+				})
+				result, err := f.svc.executePurgeListenerScope(ctx, result, f.scope)
+				require.ErrorIs(t, err, tc.want)
+				require.ErrorIs(t, err, conflict)
+				require.Equal(t, d.AllProcessDefinitionsPurgeOutcomeFailed, result.Outcome)
+				require.Equal(t, tc.blocker, result.Listeners.Blocker)
+				require.Equal(t, []d.PurgeRootOutcome{{
+					RootKey: "101", Request: "failed", StatusCode: 409, ObservedState: d.StateActive, Resolution: "unresolved", Reason: tc.reason,
+				}}, result.Listeners.RootOutcomes)
+				require.Equal(t, 1, result.Listeners.AttemptedCount)
+				require.Equal(t, 1, result.Listeners.AcceptedCount)
+				require.Equal(t, tc.observed, result.Listeners.ObservedCompletedCount)
+				require.Equal(t, result.Listeners, result.Report.Listeners)
+				require.False(t, result.Deletion.HistoryStarted)
+				require.False(t, result.Deletion.Submitted)
+				require.Empty(t, result.Deletion.Items)
+				require.NotContains(t, f.orderedCalls(), "drain 20")
+			})
 		})
 	}
 }

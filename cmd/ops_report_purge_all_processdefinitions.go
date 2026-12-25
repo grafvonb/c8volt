@@ -124,7 +124,11 @@ func renderOpsPurgeAllProcessDefinitionsMarkdownReport(report ops.AllProcessDefi
 	}
 	writeMarkdownReportList(&out, "Errors", report.Deletion.Errors)
 	writeMarkdownReportList(&out, "Run Notices", allProcessDefinitionsPurgeNoticeItems(report.Notices))
-	writeMarkdownReportList(&out, "Run Errors", report.Errors)
+	if report.Listeners != nil && report.Listeners.Status == ops.WorkflowStepStatusBlocked && len(report.Listeners.RootOutcomes) > 0 && len(report.Errors) > 0 {
+		writeMarkdownReportField(&out, "Run Errors", "see the cancellation listener blocker above; use --debug for transport diagnostics")
+	} else {
+		writeMarkdownReportList(&out, "Run Errors", report.Errors)
+	}
 
 	return []byte(out.String()), nil
 }

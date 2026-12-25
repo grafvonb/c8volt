@@ -12,6 +12,7 @@ Started: 2026-12-25T15:49:27Z
 ## Decisions
 
 - Only the skip-listeners coordinator uses `CancelPurgeRoots`; ordinary callers retain the original bulk contract and fail-fast policy. The opt-in root outcomes reach the result and audit as detached, bounded facts, separate from listener-job counts.
+- A failed fresh read keeps the original POST class; prior conflicts never override a different definitive blocker. At the shared deadline an unresolved active 409 becomes a root-cancellation timeout, with the POST cause and partial job results still available. Human diagnostics use only the primary cause; blocked Markdown audits use the safe blocker, while JSON retains existing error evidence.
 
 ## Gotchas
 
@@ -27,7 +28,8 @@ Started: 2026-12-25T15:49:27Z
 ## Do Not Repeat
 
 - Do not classify an aggregate error or a standalone 404/409 as POST provenance.
+- Keep command help at or below the 150-word budget. Put details about retry and audit behavior in the operator guide.
 
 ## Current Handoff
 
-- T003 (US2) is ready after T002. Complete the definitive-failure and unresolved-409 timeout paths, including original cause/exit classification, partial root and job evidence, and the negative deletion and diagnostic matrix. Reuse the existing single configured-error renderer; keep unrelated blockers on their own stages.
+- Feature complete; no handoff required.
