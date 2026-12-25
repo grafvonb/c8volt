@@ -6,7 +6,7 @@ nav_exclude: true
 has_toc: true
 ---
 
-> Generated from build `c8volt v5.0.0-42-gd9f8df0b-dirty`, commit `d9f8df0b`, built `2026-12-17T11:39:32Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
+> Generated from build `c8volt v5.0.0-47-ge219147b-dirty`, commit `e219147b`, built `2026-12-25T10:56:21Z` | Supported Camunda 8 versions: 8.8, 8.9, 8.10
 
 # c8volt v5 — Camunda CLI for operations
 
