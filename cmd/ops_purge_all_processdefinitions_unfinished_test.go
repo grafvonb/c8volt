@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/grafvonb/c8volt/c8volt/ops"
 	"github.com/grafvonb/c8volt/c8volt/process"
@@ -162,7 +163,7 @@ func TestOpsPurgeAllProcessDefinitionsUnfinishedDiagnosticLogging(t *testing.T) 
 // TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution exercises the full CLI,
 // facade and v810 adapters against an isolated sparse union discovery fixture.
 func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
-	for _, scenario := range []string{"accepted", "preview", "cancel failure", "drain failure", "history failure", "additional work failure", "confirm", "abort"} {
+	for _, scenario := range []string{"accepted", "preview", "pending preview human", "pending preview quiet", "cancel failure", "late listener cancel failure", "drain failure", "history failure", "additional work failure", "confirm", "abort", "pending abort"} {
 		t.Run(scenario, func(t *testing.T) {
 			var canceled, history, definitions, verifications atomic.Int32
 			var events testx.SafeSlice[string]
@@ -178,6 +179,17 @@ func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
 				}
 				row := opsAllProcessDefinitionsPurgeProcessInstanceJSON("2251799813685321", "2251799813685321", "2251799813685123", state)
 				switch r.URL.Path {
+				case "/v2/jobs/search":
+					var body struct {
+						Filter map[string]any `json:"filter"`
+					}
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					require.Equal(t, map[string]any{"processInstanceKey": "2251799813685321", "kind": "TASK_LISTENER", "listenerEventType": "CANCELING", "tenantId": "tenant"}, body.Filter)
+					if scenario == "pending abort" || strings.HasPrefix(scenario, "pending preview") || scenario == "late listener cancel failure" && canceled.Load() > 0 {
+						io.WriteString(w, `{"items":[{"jobKey":"2251799813685999","processInstanceKey":"2251799813685321","tenantId":"tenant","kind":"TASK_LISTENER","listenerEventType":"CANCELING","state":"CREATED"}],"page":{"totalItems":1}}`)
+					} else {
+						io.WriteString(w, `{"items":[],"page":{"totalItems":0}}`)
+					}
 				case "/v2/process-definitions/2251799813685123":
 					io.WriteString(w, opsAllProcessDefinitionsPurgeDefinitionJSON("2251799813685123", "invoice", 1))
 				case "/v2/process-instances/2251799813685321":
@@ -235,7 +247,10 @@ func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
 				case "/v2/process-instances/2251799813685321/cancellation":
 					events.Append("cancel")
 					canceled.Add(1)
-					if scenario == "cancel failure" {
+					if scenario == "late listener cancel failure" {
+						time.Sleep(3 * time.Second)
+					}
+					if scenario == "cancel failure" || scenario == "late listener cancel failure" {
 						w.WriteHeader(400)
 						io.WriteString(w, `{"detail":"POST https://private.invalid/secret body-only-secret"}`)
 						return
@@ -263,29 +278,67 @@ func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			args := []string{"--config", definitionDeleteLogConfig(t, srv.URL, "plain-time", false), "ops", "purge", "all-process-definitions", "--key", "2251799813685123", "--force", "--no-wait", "--json"}
-			if scenario == "preview" {
+			if scenario == "preview" || strings.HasPrefix(scenario, "pending preview") {
 				args = append(args, "--dry-run")
+			}
+			if strings.HasPrefix(scenario, "pending preview") {
+				for i, arg := range args {
+					if arg == "--json" {
+						args = append(args[:i], args[i+1:]...)
+						break
+					}
+				}
+				if scenario == "pending preview quiet" {
+					args = append(args, "--quiet")
+				}
 			}
 			if scenario == "accepted" {
 				args = append(args, "--skip-listeners=false")
 			}
 			var exchanges []testx.CmdTerminalExchange
 			prompt := "process-definition purge: 1 candidate process definition(s), 1 affected process instance(s) will be deleted.\nDo you want to proceed?"
-			if scenario == "confirm" || scenario == "abort" {
+			if scenario == "confirm" || scenario == "abort" || scenario == "pending abort" {
 				answer := "y"
-				if scenario == "abort" {
+				if scenario == "abort" || scenario == "pending abort" {
 					answer = "n"
+				}
+				if scenario == "pending abort" {
+					prompt = "process-definition purge: 1 candidate process definition(s), 1 affected process instance(s) will be deleted. Found 1 pending cancellation task listener job on affected process instances. Its worker may need to handle it before cancellation can finish. To complete eligible listeners without running their handlers, rerun with --force --skip-listeners. Cancellation can create more listener jobs after confirmation.\nDo you want to proceed?"
 				}
 				exchanges = []testx.CmdTerminalExchange{{Prompt: prompt, Response: answer}}
 			} else {
 				args = append(args, "--auto-confirm")
 			}
 			stdout, stderr, err := runDefinitionDeleteTerminal(t, args, "configured", exchanges)
+			if strings.HasPrefix(scenario, "pending preview") {
+				require.NoError(t, err, stderr)
+				require.Empty(t, stdout)
+				var warnings, infos []string
+				for _, record := range bulkCompletionDiagnosticRecords(t, stderr, "plain-time") {
+					switch record[0] {
+					case "WARN":
+						warnings = append(warnings, record[1])
+					case "INFO":
+						infos = append(infos, record[1])
+					}
+				}
+				if scenario == "pending preview quiet" {
+					require.Empty(t, warnings)
+					require.Empty(t, infos)
+				} else {
+					require.Len(t, warnings, 1)
+					require.Contains(t, warnings[0], "Found 1 pending cancellation task listener job")
+					require.Contains(t, warnings[0], "--force --skip-listeners")
+					require.Contains(t, warnings[0], "without running their handlers")
+				}
+				require.Zero(t, canceled.Load())
+				return
+			}
 			if len(exchanges) > 0 {
-				require.Equal(t, 1, strings.Count(stderr, prompt))
+				require.Equalf(t, 1, strings.Count(stderr, prompt), "stderr=%q stdout=%q", stderr, stdout)
 				require.NotContains(t, stdout, prompt)
 			}
-			if strings.HasSuffix(scenario, "failure") || scenario == "abort" {
+			if strings.HasSuffix(scenario, "failure") || scenario == "abort" || scenario == "pending abort" {
 				require.Error(t, err)
 				require.Zero(t, definitions.Load())
 			} else {
@@ -301,11 +354,23 @@ func TestOpsPurgeAllProcessDefinitionsSuspendedForceExecution(t *testing.T) {
 			require.NotContains(t, stderr, "body-only-secret")
 			require.NotContains(t, stderr, "private.invalid")
 			require.NotContains(t, stderr, "POST")
-			if scenario == "abort" {
+			if scenario == "late listener cancel failure" {
+				require.Contains(t, stderr, "Found 1 pending cancellation task listener job")
+				require.Contains(t, stderr, "--force --skip-listeners")
+				require.Zero(t, history.Load())
+				require.Zero(t, definitions.Load())
+				notices := payload["notices"].([]any)
+				require.Equal(t, "cancellation_wait", requireJSONObject(t, requireJSONObject(t, notices[len(notices)-1])["details"])["phase"])
+			}
+			if scenario == "abort" || scenario == "pending abort" {
 				require.Zero(t, canceled.Load())
 				require.Zero(t, history.Load())
 				require.Zero(t, definitions.Load())
 				require.Equal(t, "confirmation_failed", requireJSONObject(t, requireJSONObject(t, envelope["payload"])["deletion"])["status"])
+				if scenario == "pending abort" {
+					notices := payload["notices"].([]any)
+					require.Equal(t, "pending_cancellation_listeners", requireJSONObject(t, notices[0])["code"])
+				}
 				return
 			}
 			if scenario == "preview" {
@@ -552,11 +617,11 @@ func testOpsPurgeAllProcessDefinitionsEmptyTerminal(t *testing.T, skipListeners 
 				}
 				want := []string{}
 				if !strings.Contains(joined, "--keys-only") {
-					work := "process-definition purge: process-definition purge dry run will discover matching process definitions and validate delete impact only; no changes will be applied"
+					work := "process-definition purge: dry run will discover matching process definitions and validate delete impact only; no changes will be applied"
 					if !dry && strings.Contains(joined, "--auto-confirm") {
-						work = "process-definition purge is destructive: process-definition purge will discover matching process definitions, validate delete impact, and delete confirmed definitions"
+						work = "process-definition purge is destructive: the command will discover matching process definitions, validate delete impact, and delete confirmed definitions"
 					}
-					want = append(want, "selection scope: unfiltered across accessible tenants", "process-definition purge scope: all-process-definitions purge matched an unknown number of process definitions; page size: 1000", work)
+					want = append(want, "selection scope: unfiltered across accessible tenants", "process-definition purge scope: matched an unknown number of process definitions; page size: 1000", work)
 				}
 				want = append(want, header, "selection filters: none", "candidate process definitions: 0", plan, "outcome: planned; no changes applied")
 				require.Equal(t, want, messages)

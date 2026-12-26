@@ -24,6 +24,8 @@ Select definition versions by key or filters. `--limit` caps selected definition
 
 Unfinished instances block deletion. `--force` cancels affected roots, waits for unfinished work to drain, deletes instance history, then deletes definitions. Suspended instances count as unfinished (c8.10+).
 
+For ordinary `--force`, the preview checks affected process instances for pending `CANCELING` task listener jobs. A finding appears before confirmation. The purge checks again while cancellation waits, since jobs can appear later. These checks are read only; a worker must handle a pending listener before cancellation can finish. A failed or incomplete check reports that its result is unknown, and a pending job alone does not prove that its worker is unavailable. The ordinary purge never completes listener jobs.
+
 By default, confirm definition removal and any returned history-deletion batch. Required drain checks run before deletion. Deferred history deletion without a returned batch cannot be independently confirmed.
 
 ## Completing cancellation listeners
@@ -68,6 +70,10 @@ The purge deletes approved instance history child first, then deletes the
 selected definitions. Only explicit `--no-wait` skips the usual deletion
 confirmation waits. All three checks still apply. Use `--report-file` for the
 listener outcomes and the separate history and definition deletion evidence.
+After a successful listener purge, normal human output summarizes reconciled
+roots, completed listeners, history deletion, and definition deletion once.
+Use `--verbose` for individual root and listener outcomes. With `--no-wait`,
+the summary reports submitted deletion work instead of confirmed removal.
 
 See the [shared ops controls](/ops/#shared-controls) for discovery, confirmation, tenant scope, and reports.
 

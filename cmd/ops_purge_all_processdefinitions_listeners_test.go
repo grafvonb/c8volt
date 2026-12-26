@@ -560,20 +560,29 @@ func TestPurgeSkipListenersCommandHumanOutput(t *testing.T) {
 				}
 				outcome := "cancellation listener: jobKey=701 processInstanceKey=" + purgeListenerOwnerKey + " submission=accepted observation=completed"
 				rootOutcome := "root cancellation: rootKey=" + purgeListenerOwnerKey + " request=failed statusCode=409 observedState=TERMINATED resolution=already_stopped"
-				rootSummary := "root cancellation: confirmed 1 root(s) stopped after a failed request"
+				completion := "completion: 1 root stopped (1 root reconciled after request errors); 1 cancellation listener completed; process-instance history deletion: submitted; submitted 1 process definition (--no-wait)"
 				if tc.suppressed {
 					require.Empty(t, infos, stderr)
 					require.NotContains(t, stderr, outcome)
 					require.NotContains(t, stderr, rootOutcome)
-					require.NotContains(t, stderr, rootSummary)
+					require.NotContains(t, stderr, completion)
 				} else if tc.preview {
 					require.Contains(t, infos, "cancellation listener scope: 1 affected process instance(s) across 1 root(s)")
 					require.Contains(t, infos, purgeListenerPreviewNotice)
 					require.Empty(t, f.events.Snapshot())
 				} else {
-					require.Equal(t, 1, strings.Count(stderr, "cancellation listeners: confirmed (2 completed search round(s), 1 attempted, 1 accepted, 1 observed completed)"))
-					require.Contains(t, infos, "process-instance history deletion: submitted")
-					require.Contains(t, infos, rootSummary)
+					require.Equal(t, 1, strings.Count(stderr, completion))
+					require.Condition(t, func() bool {
+						for _, line := range infos {
+							if strings.HasPrefix(line, completion) {
+								return true
+							}
+						}
+						return false
+					})
+					require.NotContains(t, stderr, "stage progress:")
+					require.NotContains(t, stderr, "cancellation listeners: confirmed (")
+					require.NotContains(t, stderr, "root cancellation: confirmed")
 					if tc.verbose {
 						require.Contains(t, infos, outcome)
 						require.Contains(t, infos, rootOutcome)
@@ -587,6 +596,26 @@ func TestPurgeSkipListenersCommandHumanOutput(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestPurgeSkipListenersConfirmedCompletion summarizes reconciled requests
+// after confirmed history and definition deletion without repeating stage facts.
+func TestPurgeSkipListenersConfirmedCompletion(t *testing.T) {
+	f := &purgeListenerCommandFixture{retryCode: http.StatusConflict}
+	server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
+	t.Cleanup(server.Close)
+	args := []string{"--config", definitionDeleteLogConfig(t, server.URL, "plain-time", false), "ops", "purge", "all-process-definitions",
+		"--key", purgeListenerDefinitionKey, "--force", "--skip-listeners", "--auto-confirm"}
+	stdout, stderr, err := runDefinitionDeleteTerminal(t, args, "configured", nil)
+	require.NoError(t, err, stdout+stderr)
+	require.Empty(t, stdout)
+	completion := "completion: 1 root stopped (1 root reconciled after request errors); 1 cancellation listener completed; 1 process-instance history deleted; removed 1 process definition"
+	require.Equal(t, 1, strings.Count(stderr, completion), stderr)
+	require.NotContains(t, stderr, "stage progress:")
+	require.NotContains(t, stderr, "root cancellation: confirmed")
+	require.NotContains(t, stderr, "cancellation listeners: confirmed (")
+	require.NotContains(t, stderr, "delete plan: planned")
+	require.NotContains(t, stderr, "candidate process definitions:")
 }
 
 // TestPurgeSkipListenersCommandFailureOutput checks partial evidence and compact

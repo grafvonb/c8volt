@@ -606,7 +606,7 @@ func TestOpsPurgeAllProcessDefinitionsVerboseDiscoveryProgress(t *testing.T) {
 	require.Empty(t, deleted.Snapshot())
 
 	require.Equal(t, 2, countProcessDefinitionSearchRequests(requests.Snapshot()))
-	require.Contains(t, stderr, "process-definition purge scope: all-process-definitions purge matched at least 2 process definitions; page size: 1; discovery pages: at least 2")
+	require.Contains(t, stderr, "process-definition purge scope: matched at least 2 process definitions; page size: 1; discovery pages: at least 2")
 	require.Contains(t, stderr, "discovering process definitions, page 1/~2, 1 seen")
 	require.Contains(t, stderr, "discovering process definitions, page 2/2, 2 seen")
 	require.NotContains(t, stdout, "process-definition purge scope:")
@@ -1806,6 +1806,15 @@ func newOpsPurgeAllProcessDefinitionsNestedServer(t *testing.T, version string, 
 			payload := string(body)
 			requests.Append(r.Method + " " + r.URL.Path + " " + payload)
 			_, _ = w.Write([]byte(opsAllProcessDefinitionsPurgeNestedProcessInstanceSearchResponse(state, payload)))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/jobs/search":
+			var body struct {
+				Filter map[string]any `json:"filter"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.Equal(t, "TASK_LISTENER", body.Filter["kind"])
+			require.Equal(t, "CANCELING", body.Filter["listenerEventType"])
+			require.Contains(t, body.Filter, "processInstanceKey")
+			_, _ = w.Write([]byte(`{"items":[],"page":{"totalItems":0}}`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v2/process-instances/"):
 			key := strings.TrimPrefix(r.URL.Path, "/v2/process-instances/")
 			requests.Append(r.Method + " " + r.URL.Path)
