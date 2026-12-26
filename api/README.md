@@ -17,8 +17,8 @@ bash api/refresh-clients.sh --target v89
 For reproducibility or an intentional older version, pin a tag for one line:
 
 ```sh
-bash api/refresh-clients.sh --target v88 --camunda-tag 8.8.46
-bash api/refresh-clients.sh --target v810 --camunda-tag 8.10.9
+bash api/refresh-clients.sh --target v88 --camunda-tag 8.8.51
+bash api/refresh-clients.sh --target v810 --camunda-tag 8.10.15
 ```
 
 The no-target command resolves all three tags before generating anything.
@@ -66,7 +66,7 @@ Do not remove component clients with runtime consumers.
 3. Align `toolx/camunda_baseline.go` with the provenance tag, commit, and release status.
 4. Run the guards below and relevant isolated Go tests. Regenerate CLI docs only if command metadata changes.
 
-The currently checked-in generated client uses upstream tag `8.10.9`, commit `b4d625e70555b54f03966c7cd5331c8d5ce92a85`. A later source pin replaces the same `v810/camunda` client; runtime selection remains `8.10`.
+The currently checked-in generated client uses upstream tag `8.10.15`, commit `d1b03aa86ff87a77d4bfa57b8b80fb8b3276355d`. A later source pin replaces the same `v810/camunda` client; runtime selection remains `8.10`.
 
 The source is `zeebe/gateway-protocol/src/main/proto/v2/rest-api.yaml` in `camunda/camunda`. Provenance records source, generated-client and generator-configuration hashes, ordered mutation hashes, tool versions, and the reproduction command. `api/oapi-codegen.yaml` keeps unused validation/getter helpers out of the generated client. Publication stages files and restores the previous directory if the final move fails. Older client directories remain unchanged.
 
@@ -91,7 +91,7 @@ The generation guard suite also fetches pinned upstream specifications for mutat
 The boundary guard can also wrap generation:
 
 ```sh
-bash api/tests/v810_repository_boundary_test.sh -- bash api/refresh-clients.sh --target v810 --camunda-tag 8.10.9
+bash api/tests/v810_repository_boundary_test.sh -- bash api/refresh-clients.sh --target v810 --camunda-tag 8.10.15
 ```
 
 Networked reproducibility is separate. `C8VOLT_V810_NETWORK_REPRODUCIBILITY=1 python3 api/tests/v810_provenance_test.py` fetches the pinned tag and generates twice in a temporary worktree using the recorded tools. It does not refresh the developer checkout.

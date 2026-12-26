@@ -351,7 +351,7 @@ install_fake_git_commit_mismatch() {
 #!/usr/bin/env bash
 for arg in "\$@"; do
   if [ "\$arg" = "ls-remote" ]; then
-    printf '%s\t%s\n' "0000000000000000000000000000000000000000" "refs/tags/8.10.9^{}"
+    printf '%s\t%s\n' "0000000000000000000000000000000000000000" "refs/tags/8.10.15^{}"
     exit 0
   fi
 done
@@ -509,8 +509,8 @@ test_refresh_rejects_commit_mismatch_before_writes() {
   install_fake_git_commit_mismatch
   assert_failure_output_contains \
     "pinned commit mismatch is rejected" \
-    "Commit mismatch for v810 tag 8.10.9" \
-    "$worktree/api/refresh-clients.sh" --target v810 --camunda-tag 8.10.9
+    "Commit mismatch for v810 tag 8.10.15" \
+    "$worktree/api/refresh-clients.sh" --target v810 --camunda-tag 8.10.15
   assert_v810_publication_unchanged "$worktree" "$before"
   reset_path
 }

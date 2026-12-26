@@ -17,8 +17,8 @@ type CamundaBaseline struct {
 var v810Baseline = CamundaBaseline{
 	Version:    V810,
 	Status:     "final",
-	Tag:        "8.10.9",
-	Commit:     "b4d625e70555b54f03966c7cd5331c8d5ce92a85",
+	Tag:        "8.10.15",
+	Commit:     "d1b03aa86ff87a77d4bfa57b8b80fb8b3276355d",
 	Repository: "https://github.com/camunda/camunda.git",
 	SourceSpec: "zeebe/gateway-protocol/src/main/proto/v2/rest-api.yaml",
 }

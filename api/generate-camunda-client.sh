@@ -648,8 +648,8 @@ case "$TARGET" in
   v88)
     MINOR="8.8"
     TARGET_LABEL="V88"
-    PINNED_TAG="8.8.46"
-    PINNED_COMMIT="1cd0dcf5af730abd49ffc859e21d9da35178ee62"
+    PINNED_TAG="8.8.51"
+    PINNED_COMMIT="7d60f1471726d8c95ef5bbe14e4bd1fdb44814d5"
     SOURCE_SPEC="zeebe/gateway-protocol/src/main/proto/rest-api.yaml"
     MUTATION_PATHS[4]="api/mutations/mutate-v88-operation-ids.py"
     MUTATION_SUFFIXES[4]="v88-opids-fixed"
@@ -657,14 +657,14 @@ case "$TARGET" in
   v810)
     MINOR="8.10"
     TARGET_LABEL="V810"
-    PINNED_TAG="8.10.9"
-    PINNED_COMMIT="b4d625e70555b54f03966c7cd5331c8d5ce92a85"
+    PINNED_TAG="8.10.15"
+    PINNED_COMMIT="d1b03aa86ff87a77d4bfa57b8b80fb8b3276355d"
     ;;
   v89)
     MINOR="8.9"
     TARGET_LABEL="V89"
-    PINNED_TAG="8.9.28"
-    PINNED_COMMIT="2bfd882b69363aa4bbdab4ae2925c010b5100476"
+    PINNED_TAG="8.9.32"
+    PINNED_COMMIT="a2a5451d46bd1cf2b5a973c670f278a787f56055"
     ;;
   *)
     echo "Unknown target: $TARGET" >&2
