@@ -284,7 +284,7 @@ done
 
 printf '%s\n' "--camunda-tag $camunda_tag" >>"$repo_root/stub-v810-generator.log"
 
-if [[ "$camunda_tag" == *rollback-fail* ]]; then
+if [[ "$camunda_tag" == 8.10.12 ]]; then
   echo "stubbed generation failure for $camunda_tag" >&2
   exit 1
 fi
@@ -467,7 +467,7 @@ test_refresh_rejects_unknown_target_before_writes() {
   assert_v810_publication_unchanged "$worktree" "$before"
 }
 
-test_refresh_rejects_missing_v810_tag_before_writes() {
+test_refresh_rejects_missing_tag_value_before_writes() {
   local worktree
   local before
 
@@ -476,9 +476,9 @@ test_refresh_rejects_missing_v810_tag_before_writes() {
   COMMAND_OUTPUT="$TEST_TMPDIR/missing-tag.out"
 
   assert_failure_output_contains \
-    "v810 target requires explicit tag" \
+    "explicit tag option requires a value" \
     "Missing value for --camunda-tag" \
-    "$worktree/api/refresh-clients.sh" --target v810
+    "$worktree/api/refresh-clients.sh" --target v810 --camunda-tag
   assert_v810_publication_unchanged "$worktree" "$before"
 }
 
@@ -675,10 +675,10 @@ test_refresh_later_baseline_failure_rolls_back() {
 
   assert_failure_output_contains \
     "failed later baseline generation rolls back" \
-    "stubbed generation failure for 8.10.10-rollback-fail" \
-    "$worktree/api/refresh-clients.sh" --target v810 --camunda-tag 8.10.10-rollback-fail
+    "stubbed generation failure for 8.10.12" \
+    "$worktree/api/refresh-clients.sh" --target v810 --camunda-tag 8.10.12
   assert_v810_publication_unchanged "$worktree" "$before"
-  assert_file_not_contains "$(v810_output_dir "$worktree")/provenance.json" "8.10.10-rollback-fail" "failed baseline leaked into provenance"
+  assert_file_not_contains "$(v810_output_dir "$worktree")/provenance.json" "8.10.12" "failed baseline leaked into provenance"
 }
 
 main() {
@@ -691,7 +691,7 @@ main() {
   test_repository_boundary_allows_intentional_integration_changes
   test_repository_boundary_rejects_older_client_changes
   test_refresh_rejects_unknown_target_before_writes
-  test_refresh_rejects_missing_v810_tag_before_writes
+  test_refresh_rejects_missing_tag_value_before_writes
   test_refresh_rejects_non_810_source_tag_before_writes
   test_refresh_rejects_commit_mismatch_before_writes
   test_refresh_rejects_output_escape_before_writes

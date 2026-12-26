@@ -98,7 +98,7 @@ tidy: ## Synchronize Go module dependencies with the current imports.
 generate: ## Run all Go generate directives in the repository.
 	go generate $(PKG)
 
-generate-clients: ## Regenerate API clients using the repository refresh script.
+generate-clients: ## Refresh v88/v89/v810 unified clients from their latest stable patch tags.
 	bash api/refresh-clients.sh
 
 docs: docs-content docs-site-build ## Build all documentation outputs, including generated markdown and the local docs site.

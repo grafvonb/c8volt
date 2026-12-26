@@ -1,32 +1,39 @@
 # Camunda client generation
 
-Use the dedicated flow to regenerate the Camunda 8.10 client:
+From the repository root, refresh the unified 8.8, 8.9, and 8.10 clients
+from the latest stable numeric patch tag in **each** release line:
 
 ```sh
-bash api/refresh-clients.sh --target v810 --camunda-tag 8.10.9
+make generate-clients
+# equivalent: bash api/refresh-clients.sh
 ```
 
-Refresh the Camunda 8.9 unified client independently:
+Select one line to refresh only that unified client:
 
 ```sh
-bash api/refresh-clients.sh --target v89 --camunda-tag 8.9.28
+bash api/refresh-clients.sh --target v89
 ```
 
-This pins tag `8.9.28`, commit `2bfd882b69363aa4bbdab4ae2925c010b5100476`. It preserves the separate Tasklist fallback, whose specification comes from `camunda/camunda-docs`, and the 8.8/8.10 clients.
-
-Refresh the Camunda 8.8 unified client independently:
+For reproducibility or an intentional older version, pin a tag for one line:
 
 ```sh
 bash api/refresh-clients.sh --target v88 --camunda-tag 8.8.46
+bash api/refresh-clients.sh --target v810 --camunda-tag 8.10.9
 ```
 
-This pins tag `8.8.46`, commit `1cd0dcf5af730abd49ffc859e21d9da35178ee62`, using `zeebe/gateway-protocol/src/main/proto/rest-api.yaml`. It preserves the legacy Operate/Tasklist clients and the 8.9/8.10 clients.
+The no-target command resolves all three tags before generating anything.
+Only stable `major.minor.patch` tags are selected automatically; an explicit
+tag can also name a supported prerelease. Each target uses the matching
+Camunda OpenAPI source and records its tag, commit, and hashes in provenance.
+The three publications happen in order, so a later generation failure can
+leave earlier clients refreshed. Inspect the diff before committing.
 
 The 8.8 adapter follows that contract: root-instance metadata and job creation timestamps are unavailable, and incident root-key filtering returns an unsupported error before I/O. Optional response fields use their domain defaults.
 
 The 8.8 chain ends with `mutate-v88-operation-ids.py` to retain the existing `DeleteResourceOp` client name; 8.9/8.10 retain their collision-fix mutation.
 
-Run generation from the repository root. It fetches the pinned upstream OpenAPI source, applies local mutations, and generates Go code. It does not contact a running Camunda cluster.
+Generation fetches upstream OpenAPI sources, applies local mutations, and
+generates Go code. It does not contact a running Camunda cluster.
 
 The scripts use the `oapi-codegen` tool pinned in `go.mod`, regardless of the binary on PATH. Redocly must match the version in `api/generation-tools.sh`:
 
@@ -42,20 +49,24 @@ Keep `go-yit` on the YAML v3-compatible revision required by `yaml-jsonpath`; it
 
 | Version | Runtime clients | Refresh |
 | --- | --- | --- |
-| 8.10 | Unified Camunda API | `--target v810 --camunda-tag <tag>` |
-| 8.9 | Unified API, Tasklist | `--target v89 --camunda-tag <tag>` for unified API; default refresh for Tasklist |
-| 8.8 | Unified API, Operate, Tasklist | `--target v88 --camunda-tag <tag>` for unified API; default refresh for component clients |
+| 8.10 | Unified Camunda API | `--target v810` (optional `--camunda-tag <tag>`) |
+| 8.9 | Unified API, Tasklist | `--target v89` for unified API; Tasklist is separate |
+| 8.8 | Unified API, Operate, Tasklist | `--target v88` for unified API; Operate and Tasklist are separate |
 
-The default `bash api/refresh-clients.sh` refreshes retained 8.8/8.9 clients and OAuth2. It does not refresh 8.10. Do not remove component clients with runtime consumers.
+The legacy Operate/Tasklist clients and OAuth2 are not refreshed by this
+command. The older `3-generate-clients-from-fetched-specs.sh` script remains
+in the repository, but it also overwrites both v88/v89 unified clients from
+one shared product spec. Do not use it for versioned unified refreshes.
+Do not remove component clients with runtime consumers.
 
 ## Update the 8.10 generated client
 
-1. Choose the upstream tag and run the dedicated refresh command.
+1. Choose the upstream tag or let the script select the latest stable 8.10 patch; run the targeted refresh command.
 2. Check `internal/clients/camunda/v810/camunda/provenance.json` and `client.gen.go`.
 3. Align `toolx/camunda_baseline.go` with the provenance tag, commit, and release status.
 4. Run the guards below and relevant isolated Go tests. Regenerate CLI docs only if command metadata changes.
 
-The generated client uses upstream tag `8.10.9`, commit `b4d625e70555b54f03966c7cd5331c8d5ce92a85`, for reproducible generation. A later source pin replaces the same `v810/camunda` client; runtime selection remains `8.10`.
+The currently checked-in generated client uses upstream tag `8.10.9`, commit `b4d625e70555b54f03966c7cd5331c8d5ce92a85`. A later source pin replaces the same `v810/camunda` client; runtime selection remains `8.10`.
 
 The source is `zeebe/gateway-protocol/src/main/proto/v2/rest-api.yaml` in `camunda/camunda`. Provenance records source, generated-client and generator-configuration hashes, ordered mutation hashes, tool versions, and the reproduction command. `api/oapi-codegen.yaml` keeps unused validation/getter helpers out of the generated client. Publication stages files and restores the previous directory if the final move fails. Older client directories remain unchanged.
 
@@ -65,6 +76,8 @@ Tool selection, provenance, and boundary checks use local files or test-owned fi
 
 ```sh
 bash api/tests/generation_tools_test.sh
+bash -n api/refresh-clients.sh
+python3 api/tests/refresh_clients_test.py
 bash api/tests/v810_generation_test.sh
 python3 api/tests/v810_provenance_test.py
 python3 api/tests/v89_provenance_test.py
@@ -89,11 +102,13 @@ Networked reproducibility is separate. `C8VOLT_V810_NETWORK_REPRODUCIBILITY=1 py
 | --- | --- |
 | `1-fetch-camunda-product-v2-spec.sh` | Fetch unified API specs from `camunda/camunda` |
 | `1-fetch-camunda-docs-api-specs.sh` | Fetch legacy component specs from `camunda/camunda-docs` |
-| `3-generate-clients-from-fetched-specs.sh` | Generate retained 8.8/8.9 and OAuth2 clients from fetched specs |
+| `3-generate-clients-from-fetched-specs.sh` | Historical shared-spec generation; also overwrites v88/v89 unified clients, so do not use for versioned unified refresh |
 | `generate-go-client.sh` | Generate one client with `oapi-codegen` |
 | `generate-camunda-client.sh` | Shared isolated generation and provenance for v88/v89/v810 |
 | `2-bundle-camunda-docs-v2-spec.sh` | Optional legacy bundler, outside the current refresh pipeline |
 
 The 8.10 mutation chain under `api/mutations/` preserves search queries, search results, process-instance filters, and job-result discrimination, then resolves operation-ID collisions. Keep its order and hashes aligned with provenance. Prefer changing this chain and regenerating over editing generated clients.
 
-`--commit` on the refresh and retained-generation scripts stages generated clients and creates a Conventional Commit with upstream refs. Use it only when a commit is intended.
+The unified refresh command does not commit. Review changes and update pinned
+provenance expectations and `toolx/camunda_baseline.go` before committing a
+new baseline. The older retained-generation script still supports `--commit`.
