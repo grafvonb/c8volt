@@ -35,26 +35,19 @@ var opsPurgeAllProcessDefinitionsCmd = &cobra.Command{
 	Short: "Purge all selected process definitions",
 	Long: `Delete selected process definitions and associated history.
 
-Unfinished instances block deletion. With --force, cancel affected roots and wait
-for unfinished work to drain before deletion.
-Suspended instances count as unfinished on c8.10+.
-Ordinary --force checks affected instances for pending CANCELING task listener
-jobs before confirmation and during cancellation. Workers must handle those
-jobs; the check does not complete them. New jobs can appear after preview.
+Unfinished instances block deletion. --force cancels affected roots and waits
+for them to stop; suspended instances count on c8.10+.
+Ordinary --force checks affected instances for pending CANCELING TASK_LISTENER
+jobs before confirmation and during cancellation.
 
-With --force, --skip-listeners completes approved CANCELING TASK_LISTENER jobs and
-skips their handler logic. Cancellation can create more jobs after preview.
-On retry, a fresh read can confirm a root stopped or absent after a 404 or 409.
-A 409 on the same active root allows scoped listener work, but a still-active
-404 or unresolved 409 at the deadline blocks deletion.
+With --force, --skip-listeners completes eligible jobs and skips their handler logic.
+Cancellation can create more jobs after preview. On retry, 404/409 root
+requests require fresh state reconciliation. Before deletion, approved instances
+must stop, a fresh complete listener search must find no pending jobs, and
+selected definitions must drain. --no-wait skips deletion confirmation only.
 
-Before deletion, approved instances must stop, a fresh complete listener search
-must find no pending jobs, targeted outcomes must be resolved, and selected
-definitions must drain. --no-wait skips deletion confirmation only.
-Successful listener purges show one completion summary after root reconciliation;
---verbose shows individual root and listener outcomes.
-
-Use --dry-run to review affected families and --report-file to save an audit.`,
+Use --dry-run to review scope, --auto-confirm for unattended runs, and
+--report-file to save an audit.`,
 	Example: `  c8volt ops purge all-process-definitions --bpmn-process-id order --dry-run
   c8volt ops purge all-process-definitions --bpmn-process-id order --force --report-file purge.md
   c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run`,
