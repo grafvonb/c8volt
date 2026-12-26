@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/grafvonb/c8volt/consts"
@@ -86,6 +87,30 @@ func (s *Service) PurgeAllProcessDefinitions(ctx context.Context, request d.AllP
 	}
 
 	emitOpsTenantScope(request.Progress, plan.TenantEvidence)
+	var listenerKeys []string
+	listenerTenant := ""
+	listenerCount := 0
+	if request.Force && plan.UnfinishedProcessInstanceCount > 0 {
+		listenerKeys = ordinaryPurgeListenerScope(plan)
+		listenerTenant = s.piAPI.ProcessInstanceSearchTenant(opts...)
+		if request.Selection.Key != "" && len(plan.Items) > 0 {
+			listenerTenant = plan.Items[0].TenantId
+		}
+		count, checkErr := s.countOrdinaryPurgeCancellationListeners(ctx, listenerKeys, listenerTenant, opts...)
+		if checkErr != nil {
+			result.Notices = append(result.Notices, ordinaryPurgeListenerCheckUnavailableNotice("preview"))
+		} else if count > 0 {
+			listenerCount = count
+			result.Notices = append(result.Notices, ordinaryPurgeListenerNotice(count, "preview"))
+		}
+		if !request.DryRun && len(request.DiscoveredCandidateProcessDefinitionKeys) == 0 {
+			for _, notice := range result.Notices {
+				if notice.Code == "pending_cancellation_listeners" || notice.Code == "cancellation_listener_check_unavailable" {
+					s.log.Warn(notice.Message)
+				}
+			}
+		}
+	}
 
 	if request.DryRun || len(plan.CandidateProcessDefinitionKeys) == 0 {
 		result.Deletion.Status = d.OpsWorkflowStepStatusSkipped
@@ -108,7 +133,42 @@ func (s *Service) PurgeAllProcessDefinitions(ctx context.Context, request d.AllP
 	if request.NoWorkerLimit {
 		deleteOpts = append(deleteOpts, services.WithNoWorkerLimit())
 	}
+	var listenerObservation <-chan *d.AllProcessDefinitionsPurgeWorkflowNotice
+	var stopListenerObservationFn func()
+	var stopListenerObservationOnce sync.Once
+	if len(listenerKeys) > 0 && s.jobAPI != nil {
+		start := make(chan struct{})
+		stopListenerObservation := make(chan struct{})
+		watchCtx, cancelWatch := context.WithCancel(ctx)
+		stop := func() {
+			stopListenerObservationOnce.Do(func() {
+				cancelWatch()
+				close(stopListenerObservation)
+			})
+		}
+		stopListenerObservationFn = stop
+		listenerObservation = s.watchOrdinaryPurgeCancellationListeners(watchCtx, start, stopListenerObservation, listenerKeys, listenerTenant, listenerCount, opts...)
+		var startOnce sync.Once
+		deleteOpts = append(deleteOpts, services.WithProgress(func(event d.OpsProgressEvent) {
+			if event.Kind == d.OpsProgressEventKindStage && event.Stage != nil {
+				if event.Stage.Phase == "cancel" {
+					startOnce.Do(func() { close(start) })
+				} else {
+					stop()
+				}
+			}
+			if request.Progress != nil {
+				request.Progress(event)
+			}
+		}))
+	}
 	reports, err := pdsvc.DeleteProcessDefinitions(ctx, s.resourceAPI, s.pdAPI, s.piAPI, s.log, plan.CandidateProcessDefinitionKeys, request.Workers, deleteOpts...)
+	if stopListenerObservationFn != nil {
+		stopListenerObservationFn()
+		if notice := <-listenerObservation; notice != nil {
+			result.Notices = append(result.Notices, *notice)
+		}
+	}
 	result.Deletion = d.AllProcessDefinitionsPurgeDeletionResult{
 		Status:                         deletionStatusForResourceDeleteResponses(reports, request.NoWait, err),
 		SubmittedProcessDefinitionKeys: append(typex.Keys{}, plan.CandidateProcessDefinitionKeys...),
@@ -475,9 +535,9 @@ func newAllProcessDefinitionsPurgePreflight(request d.AllProcessDefinitionsPurge
 
 func allProcessDefinitionsPurgeWorkSummary(dryRun bool) string {
 	if dryRun {
-		return "process-definition purge dry run will discover matching process definitions and validate delete impact only; no changes will be applied"
+		return "dry run will discover matching process definitions and validate delete impact only; no changes will be applied"
 	}
-	return "process-definition purge will discover matching process definitions, validate delete impact, and delete confirmed definitions"
+	return "the command will discover matching process definitions, validate delete impact, and delete confirmed definitions"
 }
 
 func allProcessDefinitionsPurgeRiskSummary(dryRun bool) string {

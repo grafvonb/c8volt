@@ -22,7 +22,10 @@ import (
 	camundav89 "github.com/grafvonb/c8volt/internal/clients/camunda/v89/camunda"
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	"github.com/grafvonb/c8volt/internal/services/common"
+	"github.com/grafvonb/c8volt/internal/services/httpc"
 	v89 "github.com/grafvonb/c8volt/internal/services/processinstance/v89"
+	"github.com/grafvonb/c8volt/testx"
 	"github.com/grafvonb/c8volt/toolx/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1854,6 +1857,80 @@ func TestServiceCreateProcessInstanceBusinessID(t *testing.T) {
 			require.Contains(t, err.Error(), "requires Camunda 8.10")
 			require.Equal(t, d.ProcessInstanceCreation{}, got)
 		}
+	}
+}
+
+// TestPurgeRootCancellation distinguishes the v8.9 cancellation POST 404
+// from an absent precheck, an unrelated status, and an ordinary cancellation.
+func TestPurgeRootCancellation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		getStatus  int
+		postStatus int
+		approved   bool
+		candidate  bool
+		wantErr    error
+	}{
+		{"approved POST 404", 200, 404, true, true, d.ErrNotFound},
+		{"precheck GET 404", 404, 0, true, false, nil},
+		{"approved POST 403", 200, 403, true, false, d.ErrForbidden},
+		{"ordinary POST 404", 200, 404, false, false, d.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls testx.SafeSlice[string]
+			server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := r.Method + " " + r.URL.Path
+				calls.Append(call)
+				switch call {
+				case "GET /v2/process-instances/101":
+					if tc.getStatus != http.StatusOK {
+						http.Error(w, "precheck missing", tc.getStatus)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"processInstanceKey":"101","processDefinitionKey":"10","tenantId":"tenant","state":"ACTIVE"}`)
+				case "POST /v2/process-instances/101/cancellation":
+					http.Error(w, "cancellation response detail", tc.postStatus)
+				default:
+					t.Errorf("unexpected request %s", call)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			cfg := testConfig()
+			cfg.APIs.Camunda.BaseURL = server.URL + "/v2"
+			svc, err := v89.New(cfg, server.Client(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			require.NoError(t, err)
+			opts := []services.CallOption{services.WithNoWait()}
+			if tc.approved {
+				opts = append(opts, func(cfg *services.CallCfg) {
+					cfg.PurgeCancellationRoots = map[string]d.ProcessInstance{"101": {Key: "101", ProcessDefinitionKey: "10", TenantId: "tenant"}}
+				})
+			}
+			resp, _, err := svc.CancelProcessInstance(t.Context(), "101", opts...)
+			var provenance *common.PurgeRootCancellationRequestFailure
+			require.Equal(t, tc.candidate, errors.As(err, &provenance))
+			require.Equal(t, tc.approved && tc.postStatus != 0, resp.PostAttempted)
+			wantCalls := []string{"GET /v2/process-instances/101"}
+			if tc.postStatus != 0 {
+				wantCalls = append(wantCalls, "POST /v2/process-instances/101/cancellation")
+				require.ErrorIs(t, err, tc.wantErr)
+				_, _, status, _ := httpc.FailureDetails(err)
+				require.Equal(t, tc.postStatus, status)
+				require.False(t, resp.Ok)
+				require.ErrorContains(t, err, "cancellation response detail")
+			} else {
+				require.NoError(t, err)
+				require.True(t, resp.Ok)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+			}
+			if tc.candidate {
+				require.Equal(t, "101", provenance.RootKey)
+				require.Equal(t, http.StatusNotFound, provenance.StatusCode)
+				require.Equal(t, http.StatusNotFound, resp.StatusCode)
+			}
+			require.Equal(t, wantCalls, calls.Snapshot())
+		})
 	}
 }
 

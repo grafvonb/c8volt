@@ -50,7 +50,6 @@ type opsPurgeAllProcessDefinitionsProgress struct {
 	currentPhase         string
 	stages               []opsPurgeAllProcessDefinitionsStageRecord
 	stageIndexes         map[string]int
-	durableActivated     bool
 	closed               bool
 }
 
@@ -178,8 +177,8 @@ func (p *opsPurgeAllProcessDefinitionsProgress) Aggregate(phase string) (opsSema
 	return p.stages[idx].Aggregate, true
 }
 
-// Close ends the real-execution activity once and preserves the existing
-// single-stage final flush behavior while joining cross-stage dirty history.
+// Close ends the real-execution activity once. The result renderer owns the
+// resolved completion summary, so request-stage counters are not repeated here.
 func (p *opsPurgeAllProcessDefinitionsProgress) Close() {
 	if p == nil {
 		return
@@ -191,17 +190,7 @@ func (p *opsPurgeAllProcessDefinitionsProgress) Close() {
 	}
 	p.closed = true
 	stop := p.stop
-	var finalLine string
-	if p.policy.PacedAggregate && p.durableActivated {
-		finalLine = formatOpsPurgeAllProcessDefinitionsFinalAggregate(p.stages)
-		for i := range p.stages {
-			p.stages[i].Dirty = false
-		}
-	}
 	p.mu.Unlock()
-	if finalLine != "" {
-		printOpsDurableLine(p.cmd, finalLine, false)
-	}
 	if stop != nil {
 		stop()
 	}
@@ -297,7 +286,6 @@ func (p *opsPurgeAllProcessDefinitionsProgress) ingestCompletionLocked(completio
 	}
 	if p.policy.VerboseItems {
 		p.printDurableLineLocked(formatOpsPurgeAllProcessDefinitionsStageCompletion(*record, completion), false)
-		p.durableActivated = true
 		record.Dirty = false
 		return
 	}
@@ -310,7 +298,6 @@ func (p *opsPurgeAllProcessDefinitionsProgress) ingestCompletionLocked(completio
 		}
 		p.printDurableLineLocked(line, false)
 		p.lastInformationalAt = now
-		p.durableActivated = true
 		record.Dirty = false
 	}
 }
@@ -394,7 +381,11 @@ func formatOpsPurgeAllProcessDefinitionsStageAggregate(record opsPurgeAllProcess
 		parts = append(parts, fmt.Sprintf("%d %s completed", aggregate.Completed, resource))
 	}
 	if aggregate.Failed > 0 {
-		parts = append(parts, fmt.Sprintf("%d failed", aggregate.Failed))
+		if scope.Phase == opsPurgeAllProcessDefinitionsCancelPhase {
+			parts = append(parts, fmt.Sprintf("cancellation outcomes awaiting resolution: %d", aggregate.Failed))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d failed", aggregate.Failed))
+		}
 	}
 	if aggregate.Completed > 0 && aggregate.AffectedValid && strings.TrimSpace(scope.AffectedResource) != "" {
 		parts = append(parts, fmt.Sprintf("%s: %d", strings.TrimSpace(scope.AffectedResource), aggregate.Affected))
@@ -403,26 +394,6 @@ func formatOpsPurgeAllProcessDefinitionsStageAggregate(record opsPurgeAllProcess
 		parts = append(parts, fmt.Sprintf("affected scope: %d %s", *record.PlannedAffectedCount, opsPurgeAllProcessDefinitionsPlannedAffectedResource))
 	}
 	return strings.Join(nonEmptyOpsProgressParts(parts), ", ")
-}
-
-// formatOpsPurgeAllProcessDefinitionsFinalAggregate renders one close-time
-// historical record for every dirty mutation stage in execution order.
-func formatOpsPurgeAllProcessDefinitionsFinalAggregate(records []opsPurgeAllProcessDefinitionsStageRecord) string {
-	lines := make([]string, 0, len(records))
-	for _, record := range records {
-		if !record.Dirty {
-			continue
-		}
-		lines = append(lines, formatOpsPurgeAllProcessDefinitionsStageAggregate(record))
-	}
-	switch len(lines) {
-	case 0:
-		return ""
-	case 1:
-		return lines[0]
-	default:
-		return "stage progress: " + strings.Join(lines, "; ")
-	}
 }
 
 // formatOpsPurgeAllProcessDefinitionsStageCompletion renders the APD-specific

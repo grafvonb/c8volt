@@ -74,6 +74,7 @@ func TestProcessInstanceBusinessIDConversion(t *testing.T) {
 }
 
 // TestPurgeSkipListenersConversion detaches nested display and approval data and keeps approval off the wire.
+// TestPurgeSkipListenersConversion checks that editing either view cannot change the audit or approval.
 func TestPurgeSkipListenersConversion(t *testing.T) {
 	t.Parallel()
 	count := int64(3)
@@ -89,7 +90,8 @@ func TestPurgeSkipListenersConversion(t *testing.T) {
 	approval := d.NewAllProcessDefinitionsPurgeApproval(scope)
 	report := &d.PurgeListenerReport{Status: d.OpsWorkflowStepStatusBlocked, Items: []d.PurgeListenerOutcome{
 		{JobKey: "701", ProcessInstanceKey: "101", Submission: d.CompletionSubmissionAccepted, Observation: d.CompletionObservationCompleted},
-	}}
+	}, RootOutcomes: []d.PurgeRootOutcome{{RootKey: "101", Request: "failed", StatusCode: 409, ObservedState: d.StateCanceled, Resolution: "already_stopped"}}}
+	clone := report.Clone()
 	domainResult := d.AllProcessDefinitionsPurgeResult{
 		Request:      d.AllProcessDefinitionsPurgeRequest{SkipListeners: true, ApprovedPlan: approval},
 		ApprovedPlan: approval, Discovery: scope.Discovery, DeletePlan: scope.DeletePlan, Listeners: report,
@@ -98,10 +100,15 @@ func TestPurgeSkipListenersConversion(t *testing.T) {
 	}
 	public := fromDomainAllProcessDefinitionsPurgeResult(domainResult)
 	report.Items[0].JobKey = "999"
+	report.RootOutcomes[0].RootKey = "999"
 	scope.DeletePlan.Items[0].UnfinishedProcessInstanceKeys[0] = "999"
 	scope.Families[0].Keys[0] = "999"
 	count = 9
 	require.Equal(t, "701", public.Listeners.Items[0].JobKey)
+	require.Equal(t, "101", clone.RootOutcomes[0].RootKey)
+	require.Equal(t, PurgeRootOutcome{RootKey: "101", Request: "failed", StatusCode: 409, ObservedState: "CANCELED", Resolution: "already_stopped"}, public.Listeners.RootOutcomes[0])
+	public.Listeners.RootOutcomes[0].RootKey = "801"
+	require.Equal(t, "101", public.Report.Listeners.RootOutcomes[0].RootKey)
 	public.Listeners.Items[0].JobKey = "801"
 	public.DeletePlan.Items[0].CancellationPlan.Collected[0] = "801"
 	require.Equal(t, "701", public.Report.Listeners.Items[0].JobKey)
@@ -130,7 +137,7 @@ func TestPurgeSkipListenersConversion(t *testing.T) {
 	require.Equal(t, public.Listeners, decoded.Listeners)
 	old, err := json.Marshal(fromDomainAllProcessDefinitionsPurgeResult(d.AllProcessDefinitionsPurgeResult{}))
 	require.NoError(t, err)
-	for _, field := range []string{"skipListeners", "listeners", "historyStarted", "historyStatus", "approvedPlan"} {
+	for _, field := range []string{"skipListeners", "listeners", "rootOutcomes", "historyStarted", "historyStatus", "approvedPlan"} {
 		require.NotContains(t, string(old), field)
 	}
 }

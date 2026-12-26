@@ -34,6 +34,12 @@ func fromDomainPurgeListenerReport(in d.PurgeListenerReport) PurgeListenerReport
 		Status: WorkflowStepStatus(in.Status), Blocker: in.Blocker, RootCount: in.RootCount,
 		InstanceCount: in.InstanceCount, Rounds: in.Rounds, AttemptedCount: in.AttemptedCount,
 		AcceptedCount: in.AcceptedCount, ObservedCompletedCount: in.ObservedCompletedCount,
+		RootOutcomes: toolx.MapSlice(in.RootOutcomes, func(root d.PurgeRootOutcome) PurgeRootOutcome {
+			return PurgeRootOutcome{
+				RootKey: root.RootKey, Request: root.Request, StatusCode: root.StatusCode,
+				ObservedState: string(root.ObservedState), Resolution: root.Resolution, Reason: root.Reason,
+			}
+		}),
 		Items: toolx.MapSlice(in.Items, fromDomainPurgeListenerOutcome),
 	}
 }

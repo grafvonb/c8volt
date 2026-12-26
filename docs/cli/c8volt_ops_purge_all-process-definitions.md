@@ -11,21 +11,19 @@ Purge all selected process definitions
 
 Delete selected process definitions and associated history.
 
-Select versions by key or the same filters as get process-definition.
-Unfinished instances block deletion. With --force, cancel affected roots, wait
-for unfinished work to drain, then delete instance history and definitions.
-Suspended instances count as unfinished on c8.10+.
+Unfinished instances block deletion. --force cancels affected roots and waits
+for them to stop; suspended instances count on c8.10+.
+Ordinary --force checks affected instances for pending CANCELING TASK_LISTENER
+jobs before confirmation and during cancellation.
 
-With --force, --skip-listeners completes pending CANCELING jobs of kind
-TASK_LISTENER on the approved instances. Completing them skips their handler logic.
-Cancellation can create more listener jobs after the preview. Before deletion,
-the approved family must stop, a fresh complete listener search must find no
-pending jobs, and all targeted outcomes must be resolved. The selected
-definitions must also have no unfinished instances. Only explicit --no-wait
-skips deletion confirmation.
+With --force, --skip-listeners completes eligible jobs and skips their handler logic.
+Cancellation can create more jobs after preview. On retry, 404/409 root
+requests require fresh state reconciliation. Before deletion, approved instances
+must stop, a fresh complete listener search must find no pending jobs, and
+selected definitions must drain. --no-wait skips deletion confirmation only.
 
-Use --dry-run to review the affected families and --report-file to save an audit
-report. Use --auto-confirm for unattended execution.
+Use --dry-run to review scope, --auto-confirm for unattended runs, and
+--report-file to save an audit.
 
 ```
 c8volt ops purge all-process-definitions [flags]

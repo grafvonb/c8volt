@@ -9,6 +9,23 @@ import (
 	"github.com/grafvonb/c8volt/toolx"
 )
 
+// PurgeRootCancellationFailure separates the blocking cause from related
+// request and observation errors that still belong in diagnostic evidence.
+type PurgeRootCancellationFailure struct {
+	Primary error
+	Related error
+}
+
+// Error retains both the primary cause and its related evidence for machine output.
+func (e *PurgeRootCancellationFailure) Error() string {
+	return e.Primary.Error() + "\n" + e.Related.Error()
+}
+
+// Unwrap preserves the individual causes for diagnostic consumers.
+func (e *PurgeRootCancellationFailure) Unwrap() []error {
+	return []error{e.Primary, e.Related}
+}
+
 // PurgeListenerReport records the approved impact and subsequent listener phase evidence.
 type PurgeListenerReport struct {
 	Status                 OpsWorkflowStepStatus
@@ -19,8 +36,30 @@ type PurgeListenerReport struct {
 	AttemptedCount         int
 	AcceptedCount          int
 	ObservedCompletedCount int
+	RootOutcomes           []PurgeRootOutcome
 	Items                  []PurgeListenerOutcome
 }
+
+// PurgeRootOutcome separates the cancellation request from the observed root state.
+type PurgeRootOutcome struct {
+	RootKey       string
+	Request       string
+	StatusCode    int
+	ObservedState State
+	Resolution    string
+	Reason        string
+}
+
+// Root request dispositions and resolutions are bounded for result and audit output.
+const (
+	PurgeRootAccepted       = "accepted"
+	PurgeRootSkipped        = "skipped"
+	PurgeRootFailed         = "failed"
+	PurgeRootNotStarted     = "not_started"
+	PurgeRootAlreadyStopped = "already_stopped"
+	PurgeRootUnresolved     = "unresolved"
+	PurgeRootBlocked        = "blocked"
+)
 
 // PurgeListenerOutcome distinguishes a submission from independent observation of the same job.
 type PurgeListenerOutcome struct {
@@ -37,6 +76,7 @@ func (r *PurgeListenerReport) Clone() *PurgeListenerReport {
 		return nil
 	}
 	out := *r
+	out.RootOutcomes = slices.Clone(r.RootOutcomes)
 	out.Items = slices.Clone(r.Items)
 	return &out
 }

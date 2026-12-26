@@ -6,9 +6,11 @@ package cmd
 import (
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 
+	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/ops"
 	"github.com/grafvonb/c8volt/c8volt/process"
 	"github.com/spf13/cobra"
@@ -19,6 +21,11 @@ func renderOpsPurgeAllProcessDefinitionsResult(cmd *cobra.Command, result ops.Al
 	if commandUsesSharedEnvelope(cmd, pickMode()) {
 		return renderSucceededResult(cmd, result)
 	}
+	if result.Request.SkipListeners && result.Listeners != nil && result.Listeners.Status == ops.WorkflowStepStatusConfirmed &&
+		result.Outcome == ops.AllProcessDefinitionsPurgeOutcomeDeleted && result.Deletion.Submitted && len(result.Errors) == 0 {
+		renderOpsPurgeAllProcessDefinitionsCompletedListenerPurge(cmd, result)
+		return nil
+	}
 	if result.Request.DryRun {
 		renderHumanLine(cmd, "dry run: purge all process definitions")
 	} else {
@@ -28,6 +35,13 @@ func renderOpsPurgeAllProcessDefinitionsResult(cmd *cobra.Command, result ops.Al
 	renderOpsPurgeAllProcessDefinitionsDiscovery(cmd, result)
 	renderOpsPurgeAllProcessDefinitionsPlan(cmd, result)
 	renderOpsPurgeAllProcessDefinitionsListeners(cmd, result)
+	if result.Request.DryRun {
+		for _, notice := range result.Notices {
+			if notice.Code == "pending_cancellation_listeners" || notice.Code == "cancellation_listener_check_unavailable" {
+				renderHumanWarningLine(cmd, "%s", notice.Message)
+			}
+		}
+	}
 	renderOpsPurgeAllProcessDefinitionsDeletion(cmd, result)
 	renderOpsPurgeAllProcessDefinitionsReportFile(cmd, result)
 	renderOpsPurgeAllProcessDefinitionsOutcome(cmd, result)
@@ -35,6 +49,44 @@ func renderOpsPurgeAllProcessDefinitionsResult(cmd *cobra.Command, result ops.Al
 		return fmt.Errorf("%s", result.Errors[0])
 	}
 	return nil
+}
+
+// renderOpsPurgeAllProcessDefinitionsCompletedListenerPurge summarizes verified
+// outcomes once, after cancellation requests have been reconciled.
+func renderOpsPurgeAllProcessDefinitionsCompletedListenerPurge(cmd *cobra.Command, result ops.AllProcessDefinitionsPurgeResult) {
+	renderHumanLine(cmd, "purge all process definitions")
+	renderAttachedTenantContext(cmd)
+	if filters := result.Discovery.Filters.String(); filters != "" {
+		renderHumanLine(cmd, "selection filters: %s", filters)
+	}
+	renderOpsPurgeAllProcessDefinitionsDiscoveryStatus(cmd, result.Discovery.DiscoveryScopeStatus)
+	renderOpsPurgeAllProcessDefinitionsImpactSummary(cmd, result)
+
+	listeners := result.Listeners
+	parts := []string{fmt.Sprintf("%s stopped", opsWorkflowCountLabel(listeners.RootCount, "root", "roots"))}
+	reconciled := 0
+	for _, root := range listeners.RootOutcomes {
+		if root.Request == "failed" && root.Resolution == "already_stopped" {
+			reconciled++
+		}
+	}
+	if reconciled > 0 {
+		parts[0] += fmt.Sprintf(" (%s reconciled after request errors)", opsWorkflowCountLabel(reconciled, "root", "roots"))
+	}
+	if listeners.AttemptedCount > 0 {
+		parts = append(parts, fmt.Sprintf("%s completed", opsWorkflowCountLabel(listeners.ObservedCompletedCount, "cancellation listener", "cancellation listeners")))
+	}
+	if result.Deletion.HistoryStatus != "" {
+		if result.Deletion.HistoryStatus == ops.WorkflowStepStatusConfirmed {
+			parts = append(parts, fmt.Sprintf("%s deleted", opsWorkflowCountLabel(listeners.RootCount, "process-instance history", "process-instance histories")))
+		} else {
+			parts = append(parts, "process-instance history deletion: "+string(result.Deletion.HistoryStatus))
+		}
+	}
+	parts = append(parts, opsWorkflowDeletionSummary(string(result.Deletion.Status), len(result.Deletion.Items), "process definition", "process definitions", result.Deletion.NoWait))
+	renderHumanLine(cmd, "completion: %s%s", strings.Join(parts, "; "), opsWorkflowElapsedSuffix(result.Report.Duration))
+	renderOpsPurgeAllProcessDefinitionsListenerItems(cmd, *listeners)
+	renderOpsPurgeAllProcessDefinitionsReportFile(cmd, result)
 }
 
 // renderOpsPurgeAllProcessDefinitionsListeners displays reviewed scope on previews
@@ -54,6 +106,15 @@ func renderOpsPurgeAllProcessDefinitionsListeners(cmd *cobra.Command, result ops
 		return
 	}
 	renderHumanLine(cmd, "cancellation listeners: %s (%s)", listeners.Status, formatOpsPurgeAllProcessDefinitionsListenerCounts(*listeners))
+	reconciled := 0
+	for _, root := range listeners.RootOutcomes {
+		if root.Request == "failed" && root.Resolution == "already_stopped" {
+			reconciled++
+		}
+	}
+	if reconciled > 0 {
+		renderHumanLine(cmd, "root cancellation: confirmed %d root(s) stopped after a failed request", reconciled)
+	}
 	renderOpsPurgeAllProcessDefinitionsListenerItems(cmd, *listeners)
 	if result.Deletion.HistoryStatus != "" {
 		renderHumanLine(cmd, "process-instance history deletion: %s", result.Deletion.HistoryStatus)
@@ -71,9 +132,28 @@ func renderOpsPurgeAllProcessDefinitionsListenerItems(cmd *cobra.Command, listen
 	if !flagVerbose {
 		return
 	}
+	for _, root := range listeners.RootOutcomes {
+		renderHumanLine(cmd, "root cancellation: %s", formatOpsPurgeAllProcessDefinitionsRootOutcome(root))
+	}
 	for _, item := range listeners.Items {
 		renderHumanLine(cmd, "cancellation listener: %s", formatOpsPurgeAllProcessDefinitionsListenerItem(item))
 	}
+}
+
+// formatOpsPurgeAllProcessDefinitionsRootOutcome keeps verbose and Markdown evidence aligned.
+func formatOpsPurgeAllProcessDefinitionsRootOutcome(root ops.PurgeRootOutcome) string {
+	out := fmt.Sprintf("rootKey=%s request=%s", root.RootKey, root.Request)
+	if root.StatusCode != 0 {
+		out += fmt.Sprintf(" statusCode=%d", root.StatusCode)
+	}
+	if root.ObservedState != "" {
+		out += " observedState=" + root.ObservedState
+	}
+	out += " resolution=" + root.Resolution
+	if root.Reason != "" {
+		out += " reason=" + root.Reason
+	}
+	return out
 }
 
 // formatOpsPurgeAllProcessDefinitionsListenerItem projects typed evidence for verbose and audit views.
@@ -394,6 +474,7 @@ func renderOpsPurgeAllProcessDefinitionsFailure(cmd *cobra.Command, log *slog.Lo
 func formatOpsPurgeAllProcessDefinitionsListenerFailure(result ops.AllProcessDefinitionsPurgeResult, err error) string {
 	listeners := *result.Listeners
 	stage := "pre-deletion checks"
+	reason := boundedCommandFailureReason(ferrors.PurgeDiagnosticCause(err))
 	switch listeners.Blocker {
 	case "invalid_controls", "invalid_approval", "incomplete_scope", "planning_interrupted":
 		stage = "scope planning"
@@ -401,6 +482,20 @@ func formatOpsPurgeAllProcessDefinitionsListenerFailure(result ops.AllProcessDef
 		stage = "history capability check"
 	case "root_cancellation":
 		stage = "root cancellation"
+		var expired, activeAfterNotFound int
+		for _, root := range listeners.RootOutcomes {
+			switch {
+			case root.Reason == "deadline_exceeded":
+				expired++
+			case root.Reason == "root_not_stopped" && root.StatusCode == http.StatusNotFound:
+				activeAfterNotFound++
+			}
+		}
+		if expired > 0 {
+			reason = fmt.Sprintf("%d approved root(s) still active at the purge deadline; check cancellation before retrying", expired)
+		} else if activeAfterNotFound > 0 {
+			reason = fmt.Sprintf("%d approved root(s) not stopped after HTTP 404; check cancellation before retrying", activeAfterNotFound)
+		}
 	case "instance_state":
 		stage = "instance state check"
 	case "listener_search":
@@ -418,5 +513,5 @@ func formatOpsPurgeAllProcessDefinitionsListenerFailure(result ops.AllProcessDef
 	}
 	deletion := fmt.Sprintf("deletion requests started (history %t, definitions %d)", result.Deletion.HistoryStarted, len(result.Deletion.Items))
 	return fmt.Sprintf("process-definition purge failed during %s (%s). %s. %s", stage,
-		formatOpsPurgeAllProcessDefinitionsListenerCounts(listeners), deletion, boundedCommandFailureReason(err))
+		formatOpsPurgeAllProcessDefinitionsListenerCounts(listeners), deletion, reason)
 }

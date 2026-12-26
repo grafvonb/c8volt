@@ -49,6 +49,15 @@ func newOpsBusinessIDDefinitionFixture(t *testing.T, version string, requests *t
 				return
 			}
 			fmt.Fprintf(w, `{"items":[%s,%s],"page":{"totalItems":2}}`, opsAllProcessDefinitionsPurgeProcessInstanceJSON(opsAllProcessDefinitionsPurgeRootA, opsAllProcessDefinitionsPurgeRootA, opsAllProcessDefinitionsPurgePDKeyA, "ACTIVE"), opsAllProcessDefinitionsPurgeProcessInstanceJSON(opsAllProcessDefinitionsPurgeRootB, opsAllProcessDefinitionsPurgeRootB, opsAllProcessDefinitionsPurgePDKeyA, "ACTIVE"))
+		case r.URL.Path == "/v2/jobs/search":
+			var body struct {
+				Filter map[string]any `json:"filter"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.Equal(t, "TASK_LISTENER", body.Filter["kind"])
+			require.Equal(t, "CANCELING", body.Filter["listenerEventType"])
+			require.Contains(t, body.Filter, "processInstanceKey")
+			fmt.Fprint(w, `{"items":[],"page":{"totalItems":0}}`)
 		case strings.HasPrefix(r.URL.Path, "/v2/process-instances/") && r.Method == "GET":
 			key := strings.TrimPrefix(r.URL.Path, "/v2/process-instances/")
 			require.Contains(t, []string{opsAllProcessDefinitionsPurgeRootA, opsAllProcessDefinitionsPurgeRootB}, key)
@@ -211,9 +220,9 @@ func TestOpsBusinessIDPurgeCommands(t *testing.T) {
 						} else if workflow != "repair" && version == "8.10" {
 							require.Contains(t, strings.Join(messages, "\n"), "bid:"+strconv.Quote(opsBusinessIDOpaque))
 						}
-						wantReads := map[string]int{"incident": 5, "orphan": 6, "definitions": 15, "repair": 2}[workflow]
+						wantReads := map[string]int{"incident": 5, "orphan": 6, "definitions": 16, "repair": 2}[workflow]
 						if workflow == "definitions" && version == "8.9" {
-							wantReads = 13
+							wantReads = 14
 						}
 						require.Equal(t, wantReads, len(requests.Snapshot())-start)
 					}

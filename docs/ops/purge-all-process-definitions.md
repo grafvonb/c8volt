@@ -24,6 +24,8 @@ Select definition versions by key or filters. `--limit` caps selected definition
 
 Unfinished instances block deletion. `--force` cancels affected roots, waits for unfinished work to drain, deletes instance history, then deletes definitions. Suspended instances count as unfinished (c8.10+).
 
+For ordinary `--force`, the preview checks affected process instances for pending `CANCELING` task listener jobs. A finding appears before confirmation. The purge checks again while cancellation waits, since jobs can appear later. These checks are read only; a worker must handle a pending listener before cancellation can finish. A failed or incomplete check reports that its result is unknown, and a pending job alone does not prove that its worker is unavailable. The ordinary purge never completes listener jobs.
+
 By default, confirm definition removal and any returned history-deletion batch. Required drain checks run before deletion. Deferred history deletion without a returned batch cannot be independently confirmed.
 
 ## Completing cancellation listeners
@@ -46,6 +48,17 @@ listener jobs after the preview. Interactive confirmation approves the
 displayed instance scope. `--auto-confirm` and `--automation` retain their usual
 unattended behavior and still require both flags for listener completion.
 
+On retry, a fresh exact-key read can reconcile a root cancellation POST that
+returns 404 or 409 if the approved root is absent or stopped. A 409 for the same
+still-active root can continue scoped listener handling within the existing
+deadline, including when a listener appears after an empty search. Neither
+response counts as an accepted request. The result and audit record the root
+request and its observed resolution separately. A still-active root after a
+404 or an unverifiable root blocks the retry. If a 409 remains unresolved at
+the purge deadline, the purge reports a timeout and retains any completed
+listener work in the result and audit. No deletion is submitted in these cases,
+even with `--no-wait`.
+
 The purge checks all three conditions before deleting anything.
 
 1. Every approved instance is terminal or confirmed absent.
@@ -57,6 +70,10 @@ The purge deletes approved instance history child first, then deletes the
 selected definitions. Only explicit `--no-wait` skips the usual deletion
 confirmation waits. All three checks still apply. Use `--report-file` for the
 listener outcomes and the separate history and definition deletion evidence.
+After a successful listener purge, normal human output summarizes reconciled
+roots, completed listeners, history deletion, and definition deletion once.
+Use `--verbose` for individual root and listener outcomes. With `--no-wait`,
+the summary reports submitted deletion work instead of confirmed removal.
 
 See the [shared ops controls](/ops/#shared-controls) for discovery, confirmation, tenant scope, and reports.
 

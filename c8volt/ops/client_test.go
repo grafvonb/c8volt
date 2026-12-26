@@ -1772,6 +1772,7 @@ func TestPurgeSkipListenersClientWorkflow(t *testing.T) {
 		approved  bool
 		noWait    bool
 		allAbsent bool
+		retryCode int
 		blocker   string
 		failAt    string
 		wantError error
@@ -1779,6 +1780,7 @@ func TestPurgeSkipListenersClientWorkflow(t *testing.T) {
 		{name: "approved and confirmed", version: toolx.V89, approved: true},
 		{name: "direct with explicit no wait", version: toolx.V89, noWait: true},
 		{name: "deferred history without a batch", version: toolx.V810},
+		{name: "retry after conflict and late listener", version: toolx.V810, retryCode: http.StatusConflict},
 		{name: "approved members become absent", version: toolx.V89, approved: true, noWait: true, allAbsent: true},
 		{name: "missing job dependency", version: toolx.V89, blocker: "root_cancellation", wantError: ferr.ErrLocalPrecondition},
 		{name: "missing history capability", version: toolx.V89, blocker: "history_capability", wantError: ferr.ErrUnsupported},
@@ -1789,6 +1791,7 @@ func TestPurgeSkipListenersClientWorkflow(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fixture := &purgeClientTransport{
 					t: t, deferred: tc.version == toolx.V810, failAt: tc.failAt,
+					retryCode: tc.retryCode,
 					completed: make(map[string]bool), deleted: make(map[string]bool),
 				}
 				cfg := config.New()
@@ -1834,6 +1837,7 @@ func TestPurgeSkipListenersClientWorkflow(t *testing.T) {
 					require.NoError(t, err)
 					require.NotNil(t, preview.ApprovedPlan)
 					require.Equal(t, 2, preview.Listeners.InstanceCount)
+					require.Empty(t, preview.Listeners.RootOutcomes)
 					require.Empty(t, fixture.actions)
 					req.ApprovedPlan, req.DryRun = preview.ApprovedPlan, false
 					preview.DeletePlan.CandidateProcessDefinitionKeys[0] = "999"
@@ -1864,9 +1868,17 @@ func TestPurgeSkipListenersClientWorkflow(t *testing.T) {
 					require.False(t, out.Deletion.HistoryStarted)
 					require.Equal(t, WorkflowStepStatusSkipped, out.Deletion.HistoryStatus)
 					require.Equal(t, WorkflowStepStatusSubmitted, out.Deletion.Status)
+					require.Equal(t, []PurgeRootOutcome{{RootKey: purgeClientRoot, Request: "skipped", ObservedState: "ABSENT", Resolution: "already_stopped"}}, out.Listeners.RootOutcomes)
 					return
 				}
-				require.Equal(t, []CompletionDisposition{CompletionDispositionSubmitted}, cancellationDispositions)
+				disposition := CompletionDispositionSubmitted
+				root := PurgeRootOutcome{RootKey: purgeClientRoot, Request: "accepted", StatusCode: http.StatusAccepted, ObservedState: "TERMINATED", Resolution: "accepted"}
+				if tc.retryCode != 0 {
+					disposition = CompletionDispositionFailed
+					root.Request, root.StatusCode, root.Resolution = "failed", tc.retryCode, "already_stopped"
+				}
+				require.Equal(t, []PurgeRootOutcome{root}, out.Listeners.RootOutcomes)
+				require.Equal(t, []CompletionDisposition{disposition}, cancellationDispositions)
 				require.Equal(t, 6, out.Listeners.Rounds)
 				require.Equal(t, 2, out.Listeners.AttemptedCount)
 				require.Equal(t, 2, out.Listeners.ObservedCompletedCount)
@@ -1947,6 +1959,7 @@ type purgeClientTransport struct {
 	deferred       bool
 	absent         bool
 	failAt         string
+	retryCode      int
 	round          int
 	cancelRequests int
 	seedSearches   int
@@ -2045,7 +2058,13 @@ func (f *purgeClientTransport) RoundTrip(req *http.Request) (*http.Response, err
 		f.actions = append(f.actions, "cancel "+purgeClientRoot)
 		_, bounded := req.Context().Deadline()
 		assert.True(f.t, bounded)
-		w.WriteHeader(http.StatusAccepted)
+		if f.retryCode != 0 {
+			w.WriteHeader(f.retryCode)
+			_, err := fmt.Fprint(w, `{"detail":"cancellation already in progress"}`)
+			assert.NoError(f.t, err)
+		} else {
+			w.WriteHeader(http.StatusAccepted)
+		}
 	case "POST /jobs/search":
 		var body struct{ Filter map[string]any }
 		assert.NoError(f.t, json.NewDecoder(req.Body).Decode(&body))

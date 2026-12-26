@@ -19,6 +19,11 @@ func opsPurgeAllProcessDefinitionsConfirmationPrompt(planned ops.AllProcessDefin
 		return fmt.Sprintf("%s across %d root(s) will be deleted. Completing CANCELING task listeners skips their handler logic. Cancellation can create more listener jobs after confirmation. Do you want to proceed?",
 			impact, listeners.RootCount)
 	}
+	for _, notice := range planned.Notices {
+		if notice.Code == "pending_cancellation_listeners" || notice.Code == "cancellation_listener_check_unavailable" {
+			return impact + " will be deleted. " + notice.Message + " Cancellation can create more listener jobs after confirmation. Do you want to proceed?"
+		}
+	}
 	return impact + " will be deleted. Do you want to proceed?"
 }
 

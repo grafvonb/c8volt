@@ -24,7 +24,18 @@ type PurgeListenerReport struct {
 	AttemptedCount         int                    `json:"attemptedCount"`
 	AcceptedCount          int                    `json:"acceptedCount"`
 	ObservedCompletedCount int                    `json:"observedCompletedCount"`
+	RootOutcomes           []PurgeRootOutcome     `json:"rootOutcomes,omitempty"`
 	Items                  []PurgeListenerOutcome `json:"items,omitempty"`
+}
+
+// PurgeRootOutcome records request and observation evidence for one approved root.
+type PurgeRootOutcome struct {
+	RootKey       string `json:"rootKey"`
+	Request       string `json:"request"`
+	StatusCode    int    `json:"statusCode,omitempty"`
+	ObservedState string `json:"observedState,omitempty"`
+	Resolution    string `json:"resolution"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 // PurgeListenerOutcome records separate submission and observation evidence for one job.
