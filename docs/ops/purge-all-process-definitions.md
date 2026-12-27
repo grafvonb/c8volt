@@ -49,12 +49,12 @@ displayed instance scope. `--auto-confirm` and `--automation` retain their usual
 unattended behavior and still require both flags for listener completion.
 
 On retry, a fresh exact-key read can reconcile a root cancellation POST that
-returns 404 or 409 if the approved root is absent or stopped. A 409 for the same
-still-active root can continue scoped listener handling within the existing
-deadline, including when a listener appears after an empty search. Neither
+returns 404 or 409 if the approved root is absent or stopped. Either response
+for the same still-active root can continue scoped listener handling within the
+existing deadline, including when a listener appears after an empty search. Neither
 response counts as an accepted request. The result and audit record the root
-request and its observed resolution separately. A still-active root after a
-404 or an unverifiable root blocks the retry. If a 409 remains unresolved at
+request and its observed resolution separately. An unverifiable root blocks
+the retry. If a 404 or 409 remains unresolved at
 the purge deadline, the purge reports a timeout and retains any completed
 listener work in the result and audit. No deletion is submitted in these cases,
 even with `--no-wait`.

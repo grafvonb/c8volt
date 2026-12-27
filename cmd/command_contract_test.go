@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -2884,13 +2885,14 @@ func TestCapabilityDocumentVersionCheck(t *testing.T) {
 func TestCommandContractFlagIntentSurface(t *testing.T) {
 	for _, tc := range flagIntentSurface {
 		for old, canonical := range tc.names {
+			usages := tc.cmd.Flags().FlagUsages()
 			require.NotNil(t, tc.cmd.Flags().Lookup(canonical), tc.cmd.CommandPath())
-			require.Contains(t, tc.cmd.Flags().FlagUsages(), "--"+canonical+" ")
+			require.Regexp(t, `(?:^|\s)--`+regexp.QuoteMeta(canonical)+`(?:\s|\[)`, usages)
 			if tc.cmd == updateJobCmd && (old == "retries" || old == "timeout") {
 				continue
 			}
 			require.Nil(t, tc.cmd.Flags().Lookup(old), tc.cmd.CommandPath())
-			require.NotContains(t, tc.cmd.Flags().FlagUsages(), "--"+old+" ")
+			require.NotRegexp(t, `(?:^|\s)--`+regexp.QuoteMeta(old)+`(?:\s|\[)`, usages)
 			require.Equal(t, "--"+canonical, flagMigrationsForCommand(tc.cmd)[old].Replacement)
 		}
 	}

@@ -10,8 +10,7 @@ The contract applies only to `c8volt ops purge all-process-definitions --force -
 | --- | --- |
 | Accepted request or terminal/absent precheck | Preserve ordinary flow and accurate submission evidence. |
 | Cancellation POST 404 or 409, root now absent or terminal | Record the failed request and the fresh state separately; continue scoped listener and readiness checks. |
-| Cancellation POST 409, same approved root still active | Continue scoped listener rounds with unresolved cancellation. Never label the 409 accepted. |
-| Cancellation POST 404, same root still active | Stop before listener handling based on that root and before deletion. |
+| Cancellation POST 404 or 409, same approved root still active | Continue scoped listener rounds with unresolved cancellation. Never label the request accepted; block deletion if the root does not stop. |
 | Present root with changed identity, suspended/unknown state, or unreadable read | Stop before deletion with the original error class and a bounded reason. |
 | 404/409 from precheck, job lookup or any other step; any other cancellation failure | Preserve existing failure behavior. Do not apply retry reconciliation. |
 
@@ -35,13 +34,13 @@ The following fragment illustrates a mixed retry after the approved family event
 }
 ```
 
-The fragment does not assert that a 409 was accepted. An active 409 at expiry instead remains `resolution=unresolved` and the listener phase is blocked. `statusCode` reflects an actual root cancellation request only. Existing listener-job counts and `items` keep their meanings; root outcomes are not job attempts. The original error classification, exit code, partial result and machine-readable error evidence remain available through the existing envelope. Exactly one envelope is rendered on a failed JSON run, with EOF immediately after it.
+The fragment does not assert that a 409 was accepted. An active 404 or 409 at expiry instead remains `resolution=unresolved` and the listener phase is blocked. `statusCode` reflects an actual root cancellation request only. Existing listener-job counts and `items` keep their meanings; root outcomes are not job attempts. The original error classification, exit code, partial result and machine-readable error evidence remain available through the existing envelope. Exactly one envelope is rendered on a failed JSON run, with EOF immediately after it.
 
 ## Human and Markdown output
 
 - Normal human output stays compact. Summarize the reconciliation and any blocker once through the configured command-context logger. Do not add a per-root line at normal level or write mutation summaries to stdout.
 - Verbose may show each root's key, request disposition, safe status, observed state and resolution. It does not expose raw methods, URLs, bodies or wrapped transport text. DEBUG diagnostics remain in the existing redacted path and are independent of verbose.
-- On an active 409 that never stops, report a single actionable root-cancellation hint with unresolved-root count or bounded key, known listener work and whether deletion started. Preserve ERROR logging under quiet; suppress informational lines under quiet or WARN.
+- On an active 404 or 409 that never stops, report a single actionable root-cancellation hint with unresolved-root count or bounded key, known listener work and whether deletion started. Preserve ERROR logging under quiet; suppress informational lines under quiet or WARN.
 - Markdown audits include the same ordered root outcomes in the cancellation-listener section, before job outcomes and deletion evidence. JSON audit and command result agree on each row. Preserve report-file creation, overwrite and partial-failure rules.
 - Interactive prompts remain plain configured stderr text. Successful human mutation stdout is empty. The retry changes no prompt eligibility, wording, default answer or approval rule.
 

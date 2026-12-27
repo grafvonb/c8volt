@@ -85,7 +85,7 @@ INTEGRATION_TEST_TARGETS := \
 	integration-test-real-state \
 	integration-test-all
 
-.PHONY: help all tidy generate generate-clients build test licenses lint fmt vet clean install run cover cover.html release docs docs-content docs-site-install docs-site-serve demo-vhs-check integration-test-confirm $(DEMO_VHS_TARGETS) $(DEMO_VHS_ALIASES) $(INTEGRATION_CLI_TARGETS) $(INTEGRATION_CLI_VOLUME_TARGETS) $(INTEGRATION_CLI_REAL_STATE_TARGETS) $(INTEGRATION_CLI_COMMON_TARGETS) $(INTEGRATION_CLI_FOCUSED_TARGETS) $(INTEGRATION_TEST_TARGETS)
+.PHONY: help all tidy generate generate-clients build test test-core licenses lint fmt vet clean install run cover cover.html release docs docs-content docs-site-install docs-site-serve demo-vhs-check integration-test-confirm $(DEMO_VHS_TARGETS) $(DEMO_VHS_ALIASES) $(INTEGRATION_CLI_TARGETS) $(INTEGRATION_CLI_VOLUME_TARGETS) $(INTEGRATION_CLI_REAL_STATE_TARGETS) $(INTEGRATION_CLI_COMMON_TARGETS) $(INTEGRATION_CLI_FOCUSED_TARGETS) $(INTEGRATION_TEST_TARGETS)
 
 help: ## Show all available Make targets with a short description.
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "%-55s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -98,7 +98,7 @@ tidy: ## Synchronize Go module dependencies with the current imports.
 generate: ## Run all Go generate directives in the repository.
 	go generate $(PKG)
 
-generate-clients: ## Regenerate API clients using the repository refresh script.
+generate-clients: ## Refresh v88/v89/v810 unified clients from their latest stable patch tags.
 	bash api/refresh-clients.sh
 
 docs: docs-content docs-site-build ## Build all documentation outputs, including generated markdown and the local docs site.
@@ -172,6 +172,9 @@ run: build ## Build the binary and print the CLI help output.
 test: ## Run the full Go test suite with the race detector enabled.
 	# Avoid a one-second race-detector exit delay for every CLI test subprocess.
 	GORACE="$(GORACE) atexit_sleep_ms=0" go test $(PKG) -race -count=1 -timeout=$(TEST_TIMEOUT)
+
+test-core: ## Run the race-enabled core suite; selected CLI scenarios remain in test and cover.
+	GORACE="$(GORACE) atexit_sleep_ms=0" TEST_TIMEOUT="$(TEST_TIMEOUT)" ./scripts/test-core.sh $(PKG)
 
 integration-test-confirm:
 	@if [ "$(C8VOLT_IT_SHOW_SETTINGS)" = "1" ]; then \

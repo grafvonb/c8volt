@@ -308,7 +308,6 @@ func TestPurgeSkipListenersReconciliationRejectsUnprovenRoots(t *testing.T) {
 		state        d.State
 		read         func(*d.ProcessInstance) error
 	}{
-		{name: "404 still active", status: 404, cause: d.ErrNotFound, reason: "root_not_stopped", state: d.StateActive},
 		{name: "409 suspended", status: 409, cause: d.ErrConflict, reason: "root_not_stopped", state: d.StateSuspended},
 		{name: "409 unknown", status: 409, cause: d.ErrConflict, extra: d.ErrMalformedResponse, reason: "observation_failed", state: d.StateUnknown},
 		{name: "409 identity change", status: 409, cause: d.ErrConflict, extra: d.ErrMalformedResponse, reason: "observation_failed",
@@ -356,6 +355,30 @@ func TestPurgeSkipListenersReconciliationRejectsUnprovenRoots(t *testing.T) {
 	}
 }
 
+// TestPurgeSkipListenersReconciliationRetainsExactAbsence verifies that a
+// cancellation POST 404 followed by an exact-key absence remains already stopped.
+func TestPurgeSkipListenersReconciliationRetainsExactAbsence(t *testing.T) {
+	f := newPurgeListenerFixture(t)
+	f.readState = func(_ context.Context, row *d.ProcessInstance) error {
+		if row.Key == "101" {
+			return d.ErrNotFound
+		}
+		return nil
+	}
+	cause := common.MarkPurgeRootCancellationRequestFailure("101", httpc.WithHTTPStatus(d.ErrNotFound, http.StatusNotFound))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	f.deadline, _ = ctx.Deadline()
+	out, err := f.svc.reconcilePurgeCancellationRoot(ctx, f.scope.Families[0].Items[0], pisvc.RootCancellationResult{
+		RootKey: "101", PostAttempted: true, Reporter: d.Reporter{Key: "101", StatusCode: http.StatusNotFound},
+		RequestError: cause, RequestProvenance: &common.PurgeRootCancellationRequestFailure{RootKey: "101", StatusCode: http.StatusNotFound},
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, d.PurgeRootOutcome{RootKey: "101", Request: d.PurgeRootFailed, StatusCode: http.StatusNotFound,
+		ObservedState: d.StateAbsent, Resolution: d.PurgeRootAlreadyStopped}, out)
+	require.Equal(t, []string{"state 101"}, f.orderedCalls())
+}
+
 // TestPurgeSkipListenersDefinitiveRootFailureKeepsFailFast verifies that a
 // reconcilable first failure does not hide an ordinary second root failure.
 func TestPurgeSkipListenersDefinitiveRootFailureKeepsFailFast(t *testing.T) {
@@ -389,7 +412,7 @@ func TestPurgeSkipListenersDefinitiveRootFailureKeepsFailFast(t *testing.T) {
 }
 
 // TestPurgeSkipListenersCoordinatorReconcilesMixedRoots proves that a late job
-// after an active 409 does not erase the separate 404 and accepted outcomes.
+// after active 404 and 409 responses keeps the separate accepted outcome.
 func TestPurgeSkipListenersCoordinatorReconcilesMixedRoots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newPurgeListenerFixture(t)
@@ -407,12 +430,6 @@ func TestPurgeSkipListenersCoordinatorReconcilesMixedRoots(t *testing.T) {
 			default:
 				return d.CancelResponse{PostAttempted: true, Ok: true, StatusCode: 202}, nil
 			}
-		}
-		f.readState = func(_ context.Context, row *d.ProcessInstance) error {
-			if row.Key == "101" {
-				return d.ErrNotFound
-			}
-			return nil
 		}
 		f.scripts = []purgeListenerRoundFixture{
 			{state: d.StateActive},
@@ -433,7 +450,7 @@ func TestPurgeSkipListenersCoordinatorReconcilesMixedRoots(t *testing.T) {
 		out, err := f.svc.coordinatePurgeCancellationListeners(ctx, f.scope, d.AllProcessDefinitionsPurgeRequest{Workers: 1, FailFast: true, NoWait: true})
 		require.NoError(t, err)
 		require.Equal(t, []d.PurgeRootOutcome{
-			{RootKey: "101", Request: "failed", StatusCode: 404, ObservedState: d.StateAbsent, Resolution: "already_stopped"},
+			{RootKey: "101", Request: "failed", StatusCode: 404, ObservedState: d.StateCanceled, Resolution: "already_stopped"},
 			{RootKey: "103", Request: "failed", StatusCode: 409, ObservedState: d.StateCanceled, Resolution: "already_stopped"},
 			{RootKey: "104", Request: "accepted", StatusCode: 202, ObservedState: d.StateCanceled, Resolution: "accepted"},
 		}, out.report.RootOutcomes)

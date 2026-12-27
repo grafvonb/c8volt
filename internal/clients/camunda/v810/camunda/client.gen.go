@@ -869,6 +869,7 @@ const (
 // Defines values for PermissionTypeEnum.
 const (
 	PermissionTypeEnumACCESS                                       PermissionTypeEnum = "ACCESS"
+	PermissionTypeEnumANSWER                                       PermissionTypeEnum = "ANSWER"
 	PermissionTypeEnumCANCELPROCESSINSTANCE                        PermissionTypeEnum = "CANCEL_PROCESS_INSTANCE"
 	PermissionTypeEnumCLAIM                                        PermissionTypeEnum = "CLAIM"
 	PermissionTypeEnumCLAIMUSERTASK                                PermissionTypeEnum = "CLAIM_USER_TASK"
@@ -910,6 +911,7 @@ const (
 	PermissionTypeEnumREADUSERTASK                                 PermissionTypeEnum = "READ_USER_TASK"
 	PermissionTypeEnumRESTORE                                      PermissionTypeEnum = "RESTORE"
 	PermissionTypeEnumREVEAL                                       PermissionTypeEnum = "REVEAL"
+	PermissionTypeEnumSUSPENDPROCESSDEFINITION                     PermissionTypeEnum = "SUSPEND_PROCESS_DEFINITION"
 	PermissionTypeEnumSUSPENDPROCESSINSTANCE                       PermissionTypeEnum = "SUSPEND_PROCESS_INSTANCE"
 	PermissionTypeEnumUPDATE                                       PermissionTypeEnum = "UPDATE"
 	PermissionTypeEnumUPDATEPROCESSINSTANCE                        PermissionTypeEnum = "UPDATE_PROCESS_INSTANCE"
@@ -1019,6 +1021,7 @@ const (
 	ResourceTypeEnumGROUP                          ResourceTypeEnum = "GROUP"
 	ResourceTypeEnumMAPPINGRULE                    ResourceTypeEnum = "MAPPING_RULE"
 	ResourceTypeEnumMESSAGE                        ResourceTypeEnum = "MESSAGE"
+	ResourceTypeEnumPROBE                          ResourceTypeEnum = "PROBE"
 	ResourceTypeEnumPROCESSDEFINITION              ResourceTypeEnum = "PROCESS_DEFINITION"
 	ResourceTypeEnumRESOURCE                       ResourceTypeEnum = "RESOURCE"
 	ResourceTypeEnumROLE                           ResourceTypeEnum = "ROLE"
@@ -4094,7 +4097,11 @@ type BatchOperationResponse struct {
 	BatchOperationType *BatchOperationTypeEnum `json:"batchOperationType"`
 
 	// EndDate The end date of the batch operation.
-	// This is `null` if the batch operation is still running.
+	// This is `null` while the batch operation is running or suspended. Once the `state` is
+	// `COMPLETED`, `PARTIALLY_COMPLETED` or `FAILED`, it is set only after all items have
+	// been processed (completed or failed). Until then it stays `null`, so a finished
+	// `state` does not guarantee an `endDate`.
+	// A canceled batch operation gets its end date when it is canceled.
 	EndDate *time.Time `json:"endDate"`
 
 	// Errors The errors that occurred per partition during the batch operation.
@@ -4217,7 +4224,7 @@ type BusinessId = string
 
 // CamundaUserResult defines model for CamundaUserResult.
 type CamundaUserResult struct {
-	// AuthorizedComponents The web components the user is authorized to use. When authorizations are disabled for the cluster, this always returns `["*"]`, regardless of the user's actual permissions, since access is not restricted in that case.
+	// AuthorizedComponents The web components the user is authorized to use. When authorizations are disabled for the cluster, this always returns `["*"]`, regardless of the user's actual permissions, since access is not restricted in that case. An anonymous caller of an unprotected API also gets `["*"]`, for the same reason.
 	//
 	// Example: ["*"]
 	AuthorizedComponents []string `json:"authorizedComponents"`
@@ -4245,6 +4252,9 @@ type CamundaUserResult struct {
 	// Example: ["customer-service"]
 	Groups []string `json:"groups"`
 
+	// IsAnonymous Whether the caller has no identity. Only an unprotected API answers an anonymous caller; a protected API returns `401` instead. When `true`, `username`, `displayName` and `email` are `null` and the lists are empty.
+	IsAnonymous bool `json:"isAnonymous"`
+
 	// Roles The roles assigned to the user.
 	//
 	// Example: ["frontline-support"]
@@ -4258,8 +4268,8 @@ type CamundaUserResult struct {
 	// Tenants The tenants the user is a member of.
 	Tenants []TenantResult `json:"tenants"`
 
-	// Username The username of the user.
-	Username Username `json:"username"`
+	// Username The username of the user. `null` when `isAnonymous` is `true`.
+	Username *Username `json:"username"`
 }
 
 // CancelProcessInstanceRequest defines model for CancelProcessInstanceRequest.
@@ -4620,7 +4630,7 @@ type ClusterRestoreAwaitModeChangeOperation struct {
 	Operation string `json:"operation"`
 }
 
-// ClusterRestoreBrokerOperation A restore operation that applies to a broker as a whole, such as the one that updates its incarnation number.
+// ClusterRestoreBrokerOperation A restore operation that applies to a broker as a whole: updating its incarnation number, initializing its schema, or updating its routing state.
 type ClusterRestoreBrokerOperation struct {
 	// BrokerId The ID of the broker that applies the operation, including its zone if it belongs to one.
 	//
@@ -5338,7 +5348,9 @@ type CreateProcessInstanceResult struct {
 	// Example: <default>
 	TenantId TenantId `json:"tenantId"`
 
-	// Variables All the variables visible in the root scope.
+	// Variables The result variables of the process instance. Only filled when the request sets
+	// `awaitCompletion` to `true`; otherwise this is an empty object. Use `fetchVariables`
+	// to limit which variables are returned.
 	Variables map[string]interface{} `json:"variables"`
 }
 
@@ -5547,6 +5559,11 @@ type DecisionEvaluationKeyFilterProperty0 = DecisionEvaluationKey
 // DecisionInstanceDeletionBatchOperationRequest The decision instance filter that defines which decision instances should be deleted.
 type DecisionInstanceDeletionBatchOperationRequest struct {
 	// Filter The decision instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
 	Filter DecisionInstanceFilter `json:"filter"`
 
 	// OperationReference A reference key chosen by the user that will be part of all records resulting from this operation.
@@ -7585,6 +7602,11 @@ type JobBatchUpdateRequest struct {
 	Changeset JobChangeset `json:"changeset"`
 
 	// Filter The job filter. At least one dimension must be set.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
 	Filter JobFilter `json:"filter"`
 
 	// OperationReference A reference key chosen by the user that will be part of all records resulting from this operation.
@@ -8893,7 +8915,7 @@ type OperationTypeFilterProperty0 = AuditLogOperationTypeEnum
 
 // OwnAuthorizationSearchResult defines model for OwnAuthorizationSearchResult.
 type OwnAuthorizationSearchResult struct {
-	// AuthorizationsEnabled Indicates whether authorization checks are enabled for the cluster.
+	// AuthorizationsEnabled Indicates whether authorization checks are enabled for the physical tenant of the request.
 	AuthorizationsEnabled bool `json:"authorizationsEnabled"`
 
 	// Items The matching authorizations.
@@ -9623,6 +9645,13 @@ type ProcessInstanceCallHierarchyEntry struct {
 // ProcessInstanceCancellationBatchOperationRequest The process instance filter that defines which process instances should be canceled.
 type ProcessInstanceCancellationBatchOperationRequest struct {
 	// Filter The process instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
+	// This also applies to the properties of each `$or` branch and to the `value` of each
+	// `variables` entry.
 	Filter ProcessInstanceFilter `json:"filter"`
 
 	// OperationReference A reference key chosen by the user that will be part of all records resulting from this operation.
@@ -9934,6 +9963,13 @@ type ProcessInstanceCreationTerminateInstructionType string
 // ProcessInstanceDeletionBatchOperationRequest The process instance filter that defines which process instances should be deleted.
 type ProcessInstanceDeletionBatchOperationRequest struct {
 	// Filter The process instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
+	// This also applies to the properties of each `$or` branch and to the `value` of each
+	// `variables` entry.
 	Filter ProcessInstanceFilter `json:"filter"`
 
 	// OperationReference A reference key chosen by the user that will be part of all records resulting from this operation.
@@ -10148,6 +10184,13 @@ type ProcessInstanceFilterFields struct {
 // ProcessInstanceIncidentResolutionBatchOperationRequest The process instance filter that defines which process instances should have their incidents resolved.
 type ProcessInstanceIncidentResolutionBatchOperationRequest struct {
 	// Filter The process instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
+	// This also applies to the properties of each `$or` branch and to the `value` of each
+	// `variables` entry.
 	Filter ProcessInstanceFilter `json:"filter"`
 
 	// OperationReference A reference key chosen by the user that will be part of all records resulting from this operation.
@@ -10178,6 +10221,13 @@ type ProcessInstanceMigrationBatchOperationPlan struct {
 // ProcessInstanceMigrationBatchOperationRequest defines model for ProcessInstanceMigrationBatchOperationRequest.
 type ProcessInstanceMigrationBatchOperationRequest struct {
 	// Filter The process instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
+	// This also applies to the properties of each `$or` branch and to the `value` of each
+	// `variables` entry.
 	Filter ProcessInstanceFilter `json:"filter"`
 
 	// MigrationPlan The migration plan.
@@ -10220,6 +10270,13 @@ type ProcessInstanceModificationActivateInstruction struct {
 // and new element instances should be activated or terminated.
 type ProcessInstanceModificationBatchOperationRequest struct {
 	// Filter The process instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
+	// This also applies to the properties of each `$or` branch and to the `value` of each
+	// `variables` entry.
 	Filter ProcessInstanceFilter `json:"filter"`
 
 	// MoveInstructions Instructions for moving tokens between elements.
@@ -10370,6 +10427,13 @@ type ProcessInstanceResult struct {
 // ProcessInstanceResumptionBatchOperationRequest The process instance filter that defines which process instances should be resumed.
 type ProcessInstanceResumptionBatchOperationRequest struct {
 	// Filter The process instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
+	// This also applies to the properties of each `$or` branch and to the `value` of each
+	// `variables` entry.
 	Filter ProcessInstanceFilter `json:"filter"`
 
 	// OperationReference A reference key chosen by the user that will be part of all records resulting from this operation.
@@ -10460,6 +10524,13 @@ type ProcessInstanceStateFilterProperty0 = ProcessInstanceStateEnum
 // ProcessInstanceSuspensionBatchOperationRequest The process instance filter that defines which process instances should be suspended.
 type ProcessInstanceSuspensionBatchOperationRequest struct {
 	// Filter The process instance filter.
+	// A property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+	// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+	// rather than being silently ignored.
+	// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+	// accepted and the empty list is ignored.
+	// This also applies to the properties of each `$or` branch and to the `value` of each
+	// `variables` entry.
 	Filter ProcessInstanceFilter `json:"filter"`
 
 	// OperationReference A reference key chosen by the user that will be part of all records resulting from this operation.
@@ -10665,7 +10736,7 @@ type RestoreStatusResponse struct {
 
 	// ChangeId The ID of the cluster change that performs the restore.
 	//
-	// Example: -2
+	// Example: 7
 	ChangeId string `json:"changeId"`
 
 	// StartedAt The time the restore started, as an ISO 8601 timestamp.
@@ -11074,9 +11145,13 @@ type SecretResolveResult struct {
 
 // SetVariableRequest defines model for SetVariableRequest.
 type SetVariableRequest struct {
-	// Local If set to `true`, the variables are merged strictly into the local scope (as specified
-	// by the `elementInstanceKey`). Otherwise, the variables are propagated to upper scopes
-	// and set at the outermost one.
+	// Local If set to `true`, the variables are written only to the scope given by the
+	// `elementInstanceKey`. Parent scopes are not changed.
+	//
+	// If set to `false`, each variable is written to the closest scope that already has a
+	// variable with that name. The search starts at the given scope and continues through its
+	// parent scopes up to the process instance. If no scope has such a variable, it is created
+	// in the process instance scope.
 	//
 	// Let's consider the following example:
 	// There are two scopes '1' and '2'. Scope '1' is the parent scope of '2'. The effective
@@ -14802,10 +14877,6 @@ func (t ClusterRestoreOperation) AsClusterRestoreBrokerOperation() (ClusterResto
 // FromClusterRestoreBrokerOperation overwrites any union data inside the ClusterRestoreOperation as the provided ClusterRestoreBrokerOperation
 func (t *ClusterRestoreOperation) FromClusterRestoreBrokerOperation(v ClusterRestoreBrokerOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"UpdateIncarnationNumberOperation"}`))
 	t.union = b
 	return err
 }
@@ -14813,10 +14884,6 @@ func (t *ClusterRestoreOperation) FromClusterRestoreBrokerOperation(v ClusterRes
 // MergeClusterRestoreBrokerOperation performs a merge with any union data inside the ClusterRestoreOperation, using the provided ClusterRestoreBrokerOperation
 func (t *ClusterRestoreOperation) MergeClusterRestoreBrokerOperation(v ClusterRestoreBrokerOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"UpdateIncarnationNumberOperation"}`))
 	if err != nil {
 		return err
 	}
@@ -14836,10 +14903,6 @@ func (t ClusterRestoreOperation) AsClusterRestorePartitionOperation() (ClusterRe
 // FromClusterRestorePartitionOperation overwrites any union data inside the ClusterRestoreOperation as the provided ClusterRestorePartitionOperation
 func (t *ClusterRestoreOperation) FromClusterRestorePartitionOperation(v ClusterRestorePartitionOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"PartitionPreRestoreOperation"}`))
 	t.union = b
 	return err
 }
@@ -14847,10 +14910,6 @@ func (t *ClusterRestoreOperation) FromClusterRestorePartitionOperation(v Cluster
 // MergeClusterRestorePartitionOperation performs a merge with any union data inside the ClusterRestoreOperation, using the provided ClusterRestorePartitionOperation
 func (t *ClusterRestoreOperation) MergeClusterRestorePartitionOperation(v ClusterRestorePartitionOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"PartitionPreRestoreOperation"}`))
 	if err != nil {
 		return err
 	}
@@ -14870,10 +14929,6 @@ func (t ClusterRestoreOperation) AsClusterRestorePartitionRestoreOperation() (Cl
 // FromClusterRestorePartitionRestoreOperation overwrites any union data inside the ClusterRestoreOperation as the provided ClusterRestorePartitionRestoreOperation
 func (t *ClusterRestoreOperation) FromClusterRestorePartitionRestoreOperation(v ClusterRestorePartitionRestoreOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"PartitionRestoreOperation"}`))
 	t.union = b
 	return err
 }
@@ -14881,10 +14936,6 @@ func (t *ClusterRestoreOperation) FromClusterRestorePartitionRestoreOperation(v 
 // MergeClusterRestorePartitionRestoreOperation performs a merge with any union data inside the ClusterRestoreOperation, using the provided ClusterRestorePartitionRestoreOperation
 func (t *ClusterRestoreOperation) MergeClusterRestorePartitionRestoreOperation(v ClusterRestorePartitionRestoreOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"PartitionRestoreOperation"}`))
 	if err != nil {
 		return err
 	}
@@ -14904,10 +14955,6 @@ func (t ClusterRestoreOperation) AsClusterRestoreModeChangeOperation() (ClusterR
 // FromClusterRestoreModeChangeOperation overwrites any union data inside the ClusterRestoreOperation as the provided ClusterRestoreModeChangeOperation
 func (t *ClusterRestoreOperation) FromClusterRestoreModeChangeOperation(v ClusterRestoreModeChangeOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"ModeChangeOperation"}`))
 	t.union = b
 	return err
 }
@@ -14915,10 +14962,6 @@ func (t *ClusterRestoreOperation) FromClusterRestoreModeChangeOperation(v Cluste
 // MergeClusterRestoreModeChangeOperation performs a merge with any union data inside the ClusterRestoreOperation, using the provided ClusterRestoreModeChangeOperation
 func (t *ClusterRestoreOperation) MergeClusterRestoreModeChangeOperation(v ClusterRestoreModeChangeOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"ModeChangeOperation"}`))
 	if err != nil {
 		return err
 	}
@@ -14938,10 +14981,6 @@ func (t ClusterRestoreOperation) AsClusterRestoreAwaitModeChangeOperation() (Clu
 // FromClusterRestoreAwaitModeChangeOperation overwrites any union data inside the ClusterRestoreOperation as the provided ClusterRestoreAwaitModeChangeOperation
 func (t *ClusterRestoreOperation) FromClusterRestoreAwaitModeChangeOperation(v ClusterRestoreAwaitModeChangeOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"AwaitModeChangeOperation"}`))
 	t.union = b
 	return err
 }
@@ -14949,10 +14988,6 @@ func (t *ClusterRestoreOperation) FromClusterRestoreAwaitModeChangeOperation(v C
 // MergeClusterRestoreAwaitModeChangeOperation performs a merge with any union data inside the ClusterRestoreOperation, using the provided ClusterRestoreAwaitModeChangeOperation
 func (t *ClusterRestoreOperation) MergeClusterRestoreAwaitModeChangeOperation(v ClusterRestoreAwaitModeChangeOperation) error {
 	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b, err = runtime.JSONMerge(b, []byte(`{"operation":"AwaitModeChangeOperation"}`))
 	if err != nil {
 		return err
 	}
@@ -14984,7 +15019,11 @@ func (t ClusterRestoreOperation) ValueByDiscriminator() (interface{}, error) {
 		return t.AsClusterRestorePartitionOperation()
 	case "PartitionRestoreOperation":
 		return t.AsClusterRestorePartitionRestoreOperation()
+	case "SchemaInitializationOperation":
+		return t.AsClusterRestoreBrokerOperation()
 	case "UpdateIncarnationNumberOperation":
+		return t.AsClusterRestoreBrokerOperation()
+	case "UpdateRoutingState":
 		return t.AsClusterRestoreBrokerOperation()
 	default:
 		return nil, errors.New("unknown discriminator value: " + discriminator)
@@ -18718,7 +18757,7 @@ type ClientInterface interface {
 
 	// GetAuthentication Get current user
 	//
-	// Retrieves the current authenticated user.
+	// Retrieves the current authenticated user. On an unprotected API (`camunda.security.authentication.unprotected-api=true`) a caller without an identity gets a result with `isAnonymous` set to `true` instead of a `401`, because no credentials can authenticate it there.
 	//
 	// Corresponds with GET /authentication/me (the `GetAuthentication` operationId).
 	GetAuthentication(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22642,7 +22681,7 @@ func (c *Client) GetAuditLog(ctx context.Context, auditLogKey AuditLogKey, reqEd
 
 // GetAuthentication Get current user
 //
-// Retrieves the current authenticated user.
+// Retrieves the current authenticated user. On an unprotected API (`camunda.security.authentication.unprotected-api=true`) a caller without an identity gets a result with `isAnonymous` set to `true` instead of a `401`, because no credentials can authenticate it there.
 //
 // Corresponds with GET /authentication/me (the `GetAuthentication` operationId).
 func (c *Client) GetAuthentication(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -40454,7 +40493,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetAuthenticationWithResponse Get current user
 	//
-	// Retrieves the current authenticated user.
+	// Retrieves the current authenticated user. On an unprotected API (`camunda.security.authentication.unprotected-api=true`) a caller without an identity gets a result with `isAnonymous` set to `true` instead of a `401`, because no credentials can authenticate it there.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -53266,7 +53305,7 @@ func (c *ClientWithResponses) GetAuditLogWithResponse(ctx context.Context, audit
 
 // GetAuthenticationWithResponse Get current user
 //
-// Retrieves the current authenticated user.
+// Retrieves the current authenticated user. On an unprotected API (`camunda.security.authentication.unprotected-api=true`) a caller without an identity gets a result with `isAnonymous` set to `true` instead of a `401`, because no credentials can authenticate it there.
 //
 // Returns a wrapper object for the known response body format(s).
 //

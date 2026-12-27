@@ -1922,7 +1922,9 @@ type CreateProcessInstanceResult struct {
 	// Example: <default>
 	TenantId TenantId `json:"tenantId"`
 
-	// Variables All the variables visible in the root scope.
+	// Variables The result variables of the process instance. Only filled when the request sets
+	// `awaitCompletion` to `true`; otherwise this is an empty object. Use `fetchVariables`
+	// to limit which variables are returned.
 	Variables map[string]interface{} `json:"variables"`
 }
 
@@ -4343,6 +4345,13 @@ type ProcessInstanceCallHierarchyEntry struct {
 }
 
 // ProcessInstanceCancellationBatchOperationRequest The process instance filter that defines which process instances should be canceled.
+// A filter property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+// rather than being silently ignored.
+// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+// accepted and the empty list is ignored.
+// This also applies to the properties of each `$or` branch and to the `value` of each
+// `variables` entry.
 type ProcessInstanceCancellationBatchOperationRequest struct {
 	// Filter Process instance search filter.
 	Filter ProcessInstanceFilter `json:"filter"`
@@ -4682,6 +4691,13 @@ type ProcessInstanceFilterFields struct {
 }
 
 // ProcessInstanceIncidentResolutionBatchOperationRequest The process instance filter that defines which process instances should have their incidents resolved.
+// A filter property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+// rather than being silently ignored.
+// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+// accepted and the empty list is ignored.
+// This also applies to the properties of each `$or` branch and to the `value` of each
+// `variables` entry.
 type ProcessInstanceIncidentResolutionBatchOperationRequest struct {
 	// Filter Process instance search filter.
 	Filter ProcessInstanceFilter `json:"filter"`
@@ -4716,7 +4732,13 @@ type ProcessInstanceMigrationBatchOperationPlan struct {
 	TargetProcessDefinitionKey ProcessDefinitionKey `json:"targetProcessDefinitionKey"`
 }
 
-// ProcessInstanceMigrationBatchOperationRequest defines model for ProcessInstanceMigrationBatchOperationRequest.
+// ProcessInstanceMigrationBatchOperationRequest A filter property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+// rather than being silently ignored.
+// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+// accepted and the empty list is ignored.
+// This also applies to the properties of each `$or` branch and to the `value` of each
+// `variables` entry.
 type ProcessInstanceMigrationBatchOperationRequest struct {
 	// Filter Process instance search filter.
 	Filter ProcessInstanceFilter `json:"filter"`
@@ -4764,7 +4786,14 @@ type ProcessInstanceModificationActivateInstruction_AncestorElementInstanceKey s
 
 // ProcessInstanceModificationBatchOperationRequest The process instance filter to define on which process instances tokens should be moved,
 // as well as mapping instructions which active element instances should be terminated and which
-// new element instances should be activated
+// new element instances should be activated.
+// A filter property whose `$in` or `$notIn` list contains `null`, or that has no usable value
+// at all (for example, `{"$in": []}`), is rejected with a `400 Bad Request` error
+// rather than being silently ignored.
+// An empty list next to another operator (for example, `{"$eq": "1", "$in": []}`) is
+// accepted and the empty list is ignored.
+// This also applies to the properties of each `$or` branch and to the `value` of each
+// `variables` entry.
 type ProcessInstanceModificationBatchOperationRequest struct {
 	// Filter Process instance search filter.
 	Filter ProcessInstanceFilter `json:"filter"`
@@ -5214,8 +5243,13 @@ type SearchQueryResponse struct {
 
 // SetVariableRequest defines model for SetVariableRequest.
 type SetVariableRequest struct {
-	// Local If set to true, the variables are merged strictly into the local scope (as specified by the `elementInstanceKey`).
-	// Otherwise, the variables are propagated to upper scopes and set at the outermost one.
+	// Local If set to `true`, the variables are written only to the scope given by the
+	// `elementInstanceKey`. Parent scopes are not changed.
+	//
+	// If set to `false`, each variable is written to the closest scope that already has a
+	// variable with that name. The search starts at the given scope and continues through its
+	// parent scopes up to the process instance. If no scope has such a variable, it is created
+	// in the process instance scope.
 	//
 	// Let’s consider the following example:
 	//

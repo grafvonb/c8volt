@@ -33,17 +33,17 @@ type purgeCancellationEvidence struct {
 // purgeCancellationRun keeps the approved identities and the first-selection
 // order of handled jobs. Each round discards its search and execution batches.
 type purgeCancellationRun struct {
-	evidence      purgeCancellationEvidence
-	jobIndex      map[string]int
-	rootIndex     map[string]int
-	rootConflicts map[string]error
-	owners        map[string]string
-	members       []d.ProcessInstance
-	keys          []string
-	tenant        string
-	workers       int
-	request       d.AllProcessDefinitionsPurgeRequest
-	options       []services.CallOption
+	evidence     purgeCancellationEvidence
+	jobIndex     map[string]int
+	rootIndex    map[string]int
+	rootFailures map[string]error
+	owners       map[string]string
+	members      []d.ProcessInstance
+	keys         []string
+	tenant       string
+	workers      int
+	request      d.AllProcessDefinitionsPurgeRequest
+	options      []services.CallOption
 }
 
 // coordinatePurgeCancellationListeners runs the safety checks on a validated,
@@ -164,7 +164,7 @@ func (s *Service) reconcilePurgeCancellationRoots(ctx context.Context, roots typ
 	started := slices.ContainsFunc(results, func(result pisvc.RootCancellationResult) bool { return result.OperationStarted })
 	if started {
 		run.rootIndex = make(map[string]int, len(roots))
-		run.rootConflicts = make(map[string]error)
+		run.rootFailures = make(map[string]error)
 		run.evidence.report.RootOutcomes = make([]d.PurgeRootOutcome, len(roots))
 	}
 	incomplete := len(results) != len(roots)
@@ -182,8 +182,8 @@ func (s *Service) reconcilePurgeCancellationRoots(ctx context.Context, roots typ
 		} else {
 			var err error
 			out, err = s.reconcilePurgeCancellationRoot(ctx, facts[key], results[i], run.options)
-			if out.StatusCode == http.StatusConflict && results[i].RequestProvenance != nil && err == nil {
-				run.rootConflicts[key] = results[i].RequestError
+			if out.Resolution == d.PurgeRootUnresolved && results[i].RequestProvenance != nil && err == nil {
+				run.rootFailures[key] = results[i].RequestError
 			}
 			if err != nil && (!batchHasFailure || results[i].RequestProvenance != nil) {
 				if primary == nil {
@@ -269,7 +269,7 @@ func (s *Service) reconcilePurgeCancellationRoot(ctx context.Context, approved d
 	switch {
 	case state.IsTerminal():
 		out.Resolution, out.Reason = d.PurgeRootAlreadyStopped, ""
-	case state == d.StateActive && provenance.StatusCode == http.StatusConflict:
+	case state == d.StateActive && (provenance.StatusCode == http.StatusNotFound || provenance.StatusCode == http.StatusConflict):
 		out.Resolution, out.Reason = d.PurgeRootUnresolved, ""
 	default:
 		out.Reason = "root_not_stopped"
@@ -300,7 +300,7 @@ func (run *purgeCancellationRun) unresolvedPurgeRootCauses(reason string) error 
 		root := &run.evidence.report.RootOutcomes[i]
 		if root.Resolution == d.PurgeRootUnresolved {
 			root.Reason = reason
-			causes = append(causes, run.rootConflicts[root.RootKey])
+			causes = append(causes, run.rootFailures[root.RootKey])
 		}
 	}
 	return errors.Join(causes...)
@@ -394,7 +394,7 @@ func (s *Service) observePurgeCancellationMembers(ctx context.Context, run *purg
 		if index, ok := run.rootIndex[run.members[i].Key]; ok {
 			root := &run.evidence.report.RootOutcomes[index]
 			root.ObservedState = state
-			if cause, tracked := run.rootConflicts[root.RootKey]; tracked {
+			if cause, tracked := run.rootFailures[root.RootKey]; tracked {
 				switch {
 				case state.IsTerminal():
 					root.Resolution = d.PurgeRootAlreadyStopped

@@ -2,108 +2,81 @@
 # SPDX-FileCopyrightText: 2026 Adam Bogdan Boczek
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Purpose:
-#   Fetch upstream specs and regenerate OAuth2 and the runtime-used Camunda
-#   8.8/8.9 clients, or refresh one unified API client with --target.
-#
-# Usage:
-#   bash api/refresh-clients.sh
-#   bash api/refresh-clients.sh --commit
-#   bash api/refresh-clients.sh --camunda-tag 8.8.19 --camunda-docs-tag 8.8.196
-#   bash api/refresh-clients.sh --target v810 --camunda-tag 8.10.9
-#   bash api/refresh-clients.sh --target v89 --camunda-tag 8.9.28
-#   bash api/refresh-clients.sh --target v88 --camunda-tag 8.8.46
-#
-# Notes:
-#   This is the top-level entrypoint for the end-to-end workflow. It passes the
-#   optional commit mode through to api/3-generate-clients-from-fetched-specs.sh.
+# Refresh each unified Camunda client from its own release line.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-
-DO_COMMIT=false
+CAMUNDA_REPOSITORY="https://github.com/camunda/camunda.git"
+TARGET="all"
 CAMUNDA_TAG=""
-CAMUNDA_DOCS_TAG=""
-TARGET=""
 
 usage() {
   cat <<'EOF'
 Usage:
-  bash api/refresh-clients.sh [--camunda-tag <tag>] [--camunda-docs-tag <tag>] [--commit]
+  bash api/refresh-clients.sh [--target <all|v88|v89|v810>]
   bash api/refresh-clients.sh --target <v88|v89|v810> --camunda-tag <tag>
 
-Options:
-  --target <target>         Generate only the named unified client. Supported: v88, v89, v810.
-  --camunda-tag <tag>       Fetch a specific tag from camunda/camunda for the unified API spec.
-  --camunda-docs-tag <tag>  Fetch a specific tag from camunda/camunda-docs for legacy component specs.
-  --commit                  Pass commit mode through to api/3-generate-clients-from-fetched-specs.sh.
+Without --camunda-tag, the latest stable numeric patch tag is selected
+independently for each requested Camunda minor version. This refreshes only
+the unified Camunda clients; legacy Operate/Tasklist and OAuth2 are separate.
 EOF
 }
 
-validate_target_path() {
-  local target="$1"
-  local output_dir
-
-  case "$target" in
-    *..*|*/*)
-      echo "Camunda client output path escapes repository" >&2
-      exit 1
-      ;;
-  esac
-
-  output_dir="$REPO_ROOT/internal/clients/camunda/$target/camunda"
-  case "$output_dir" in
-    "$REPO_ROOT"/internal/clients/camunda/*/camunda)
-      ;;
-    *)
-      echo "Camunda client output path escapes repository" >&2
-      exit 1
-      ;;
+minor_for_target() {
+  case "$1" in
+    v88) printf '8.8\n' ;;
+    v89) printf '8.9\n' ;;
+    v810) printf '8.10\n' ;;
+    *) echo "Unknown target: $1" >&2; exit 1 ;;
   esac
 }
 
-validate_v810_tag() {
-  local tag="$1"
-
-  if [[ ! "$tag" =~ ^8\.10([.-].*)?$ ]]; then
-    echo "Invalid Camunda tag for v810: $tag" >&2
+validate_tag() {
+  local target="$1"
+  local minor="$2"
+  local tag="$3"
+  local stable_pattern="^${minor//./\\.}\.[0-9]+$"
+  local prerelease_pattern="^${minor//./\\.}\.[0-9]+-(alpha|rc)[0-9]+$"
+  if [[ ! "$tag" =~ $stable_pattern ]] && [[ ! "$tag" =~ $prerelease_pattern ]]; then
+    echo "Invalid Camunda tag for $target: $tag" >&2
     exit 1
   fi
 }
 
+latest_stable_tag() {
+  local minor="$1"
+  local refs
+  local tag
+
+  if ! refs="$(git ls-remote --tags --refs "$CAMUNDA_REPOSITORY" "refs/tags/$minor.*")"; then
+    echo "Could not list Camunda $minor tags" >&2
+    return 1
+  fi
+
+  tag="$(printf '%s\n' "$refs" | awk -v prefix="$minor." '
+    $2 ~ /^refs\/tags\// {
+      tag = substr($2, 11)
+      if (index(tag, prefix) == 1 && substr(tag, length(prefix) + 1) ~ /^[0-9]+$/)
+        print tag
+    }
+  ' | LC_ALL=C sort -t. -k3,3n | tail -n 1)"
+  if [ -z "$tag" ]; then
+    echo "No stable Camunda $minor patch tag found" >&2
+    return 1
+  fi
+  printf '%s\n' "$tag"
+}
+
 while (($# > 0)); do
   case "$1" in
-    --target)
-      if (($# < 2)); then
-        echo "Missing value for --target" >&2
+    --target|--camunda-tag)
+      if (($# < 2)) || [[ "$2" == --* ]]; then
+        echo "Missing value for $1" >&2
         usage >&2
         exit 1
       fi
-      TARGET="$2"
+      if [ "$1" = --target ]; then TARGET="$2"; else CAMUNDA_TAG="$2"; fi
       shift 2
-      ;;
-    --camunda-tag)
-      if (($# < 2)); then
-        echo "Missing value for --camunda-tag" >&2
-        usage >&2
-        exit 1
-      fi
-      CAMUNDA_TAG="$2"
-      shift 2
-      ;;
-    --camunda-docs-tag)
-      if (($# < 2)); then
-        echo "Missing value for --camunda-docs-tag" >&2
-        usage >&2
-        exit 1
-      fi
-      CAMUNDA_DOCS_TAG="$2"
-      shift 2
-      ;;
-    --commit)
-      DO_COMMIT=true
-      shift
       ;;
     -h|--help)
       usage
@@ -117,44 +90,45 @@ while (($# > 0)); do
   esac
 done
 
-if [ -n "$TARGET" ]; then
-  validate_target_path "$TARGET"
-
-  if [ "$TARGET" != v810 ] && [ "$TARGET" != v89 ] && [ "$TARGET" != v88 ]; then
-    echo "Unknown target: $TARGET" >&2
-    usage >&2
+case "$TARGET" in
+  *..*|*/*)
+    echo "Camunda client output path escapes repository" >&2
     exit 1
-  fi
+    ;;
+esac
 
-  if [ -z "$CAMUNDA_TAG" ]; then
-    echo "Missing value for --camunda-tag" >&2
-    usage >&2
-    exit 1
-  fi
+case "$TARGET" in
+  all) targets=(v88 v89 v810) ;;
+  v88|v89|v810) targets=("$TARGET") ;;
+  *) echo "Unknown target: $TARGET" >&2; usage >&2; exit 1 ;;
+esac
 
-  if [ "$TARGET" = v810 ]; then
-    validate_v810_tag "$CAMUNDA_TAG"
-    "$SCRIPT_DIR/generate-v810-client.sh" --camunda-tag "$CAMUNDA_TAG"
+if [ -n "$CAMUNDA_TAG" ] && [ "$TARGET" = all ]; then
+  echo "--camunda-tag requires one explicit --target" >&2
+  exit 1
+fi
+
+# Resolve every tag before publishing any client. A missing release line fails
+# without leaving an already refreshed client beside an older one.
+tags=()
+for target in "${targets[@]}"; do
+  minor="$(minor_for_target "$target")"
+  if [ -n "$CAMUNDA_TAG" ]; then
+    validate_tag "$target" "$minor" "$CAMUNDA_TAG"
+    tags+=("$CAMUNDA_TAG")
   else
-    bash "$SCRIPT_DIR/generate-camunda-client.sh" --target "$TARGET" --camunda-tag "$CAMUNDA_TAG"
+    tag="$(latest_stable_tag "$minor")"
+    tags+=("$tag")
   fi
-  exit 0
-fi
+done
 
-if [ -n "$CAMUNDA_TAG" ]; then
-  "$SCRIPT_DIR/1-fetch-camunda-product-v2-spec.sh" "$CAMUNDA_TAG"
-else
-  "$SCRIPT_DIR/1-fetch-camunda-product-v2-spec.sh"
-fi
-
-if [ -n "$CAMUNDA_DOCS_TAG" ]; then
-  "$SCRIPT_DIR/1-fetch-camunda-docs-api-specs.sh" "$CAMUNDA_DOCS_TAG"
-else
-  "$SCRIPT_DIR/1-fetch-camunda-docs-api-specs.sh"
-fi
-
-if [ "$DO_COMMIT" = true ]; then
-  "$SCRIPT_DIR/3-generate-clients-from-fetched-specs.sh" --commit
-else
-  "$SCRIPT_DIR/3-generate-clients-from-fetched-specs.sh"
-fi
+for i in "${!targets[@]}"; do
+  target="${targets[$i]}"
+  tag="${tags[$i]}"
+  echo "Refreshing $target from Camunda $tag"
+  if [ "$target" = v810 ]; then
+    bash "$SCRIPT_DIR/generate-v810-client.sh" --camunda-tag "$tag"
+  else
+    bash "$SCRIPT_DIR/generate-camunda-client.sh" --target "$target" --camunda-tag "$tag"
+  fi
+done
