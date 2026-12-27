@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/grafvonb/c8volt/c8volt/task"
+	"github.com/grafvonb/c8volt/integration/internal/validation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -398,6 +399,15 @@ func validateExample(t *testing.T, example cliExample, seed exampleSeedData, hav
 		record.FailureClass = "product"
 		record.FailureReason = "destructive example is not marked with warning context"
 		return record
+	}
+	if haveSeed {
+		if reason := validation.ExampleVersionSkipReason(commandPath, args, seed.Profile.ExpectedVersion); reason != "" {
+			record.Profile = seed.Profile.Name
+			record.CamundaVersion = seed.Profile.ExpectedVersion
+			record.FailureClass = "version_unsupported"
+			record.FailureReason = reason
+			return record
+		}
 	}
 
 	mode, runnable := exampleExecutionMode(args, commandPath, destructive, haveSeed)
@@ -805,6 +815,11 @@ func hasDisposableTargetExecution(records []exampleValidationRecord) bool {
 
 // exampleNonExecutionAllowed documents the narrow cases that remain actionable evidence instead of hard failures.
 func exampleNonExecutionAllowed(record exampleValidationRecord) bool {
+	if record.Outcome == "skipped" && record.FailureClass == "version_unsupported" &&
+		record.CamundaVersion != "" && record.FailureReason != "" &&
+		validation.ExampleVersionSkipReason(record.CommandPath, record.Arguments, record.CamundaVersion) == record.FailureReason {
+		return true
+	}
 	reason := strings.ToLower(record.FailureReason)
 	switch {
 	case record.CommandPath == "expect process-instance" && record.Outcome == "blocked" &&
