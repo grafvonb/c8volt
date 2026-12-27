@@ -44,13 +44,13 @@ Rows are ordered by approved root order, remain present on partial failure, and 
 | Accepted cancellation request | `accepted` | Run existing family and listener checks; acceptance alone never permits deletion. |
 | Terminal or absent precheck, no POST | `already_stopped` | Run existing checks. |
 | Marked POST 404 or 409, exact-key absence or matching terminal state | `already_stopped` with `request=failed` | Run existing checks without claiming repeated-request acceptance. |
-| Marked POST 409, matching active state | `unresolved` | Run scoped listener rounds within the same deadline. A later valid terminal/absent observation can change resolution to `already_stopped`. |
+| Marked POST 404 or 409, matching active state | `unresolved` | Run scoped listener rounds within the same deadline. A later valid terminal/absent observation can change resolution to `already_stopped`. |
 | Marked POST 404, matching active state | `blocked` | Stop before listener handling based on this root and before deletion. |
 | Marked POST 404/409, suspended, unknown, mismatched or unreadable state | `blocked` | Stop before deletion; preserve the individual failure and observation cause. |
 | Unmarked failure, any state | `blocked` | Keep existing failure behavior; do not reconcile. |
 | No operation because of fail-fast or interruption | `blocked` with `request=not_started` | Never infer a submission or successful cancellation. |
 
-An active 409 remains unresolved while the root is active. If the shared deadline expires, the listener phase is blocked with `root_cancellation` and a bounded hint naming the unresolved approved root or a count. A different definitive blocker retains its own stage and original error class. An unresolved row cannot be converted to `accepted` without an accepted POST.
+An active 404 or 409 remains unresolved while the root is active. If the shared deadline expires, the listener phase is blocked with `root_cancellation` and a bounded hint naming the unresolved approved root or a count. A different definitive blocker retains its own stage and original error class. An unresolved row cannot be converted to `accepted` without an accepted POST.
 
 ## Deletion gate
 

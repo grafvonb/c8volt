@@ -20,7 +20,7 @@
 
 ## Decision 3: Reconcile from a fresh exact-key observation
 
-**Decision**: For each marked request failure, read that approved root by its exact key under the existing cancellation deadline. Treat a genuine `ErrNotFound` from that read as confirmed absence. For a present root, use `ValidatePurgeProcessInstanceObservation` to compare key, parent, process-definition key and tenant, and to require a recognized state. A terminal root is already stopped. A matching active root after 409 enters listener rounds as unresolved cancellation. A matching active root after 404, a suspended or unknown root, an identity mismatch, and unreadable or incomplete reads block reconciliation. Preserve the individual request cause when it remains blocking; a later timeout keeps the established timeout classification while naming unresolved cancellation. Never turn a failed request into accepted submission.
+**Decision**: For each marked request failure, read that approved root by its exact key under the existing cancellation deadline. Treat a genuine `ErrNotFound` from that read as confirmed absence. For a present root, use `ValidatePurgeProcessInstanceObservation` to compare key, parent, process-definition key and tenant, and to require a recognized state. A terminal root is already stopped. A matching active root after 404 or 409 enters listener rounds as unresolved cancellation; an 8.9 retry can return 404 while cancellation listeners still hold an active root. A suspended or unknown root, an identity mismatch, and unreadable or incomplete reads block reconciliation. Preserve the individual request cause when it remains blocking; a later timeout keeps the established timeout classification while naming unresolved cancellation. Never turn a failed request into accepted submission.
 
 **Rationale**: The same validator already protects approved family observations. The retry response can race a state transition, so only a new observation can determine whether it is safe to continue. Only an exact-key absence proves absence; an arbitrary 404 from another operation does not.
 
@@ -28,9 +28,9 @@
 
 ## Decision 4: Keep existing deletion gates and original deadline
 
-**Decision**: Reuse the current `coordinatePurgeCancellationListeners` rounds after root reconciliation. Its member-state check, exhaustive approved-key `CANCELING` listener search and selected-definition drain remain ordered and mandatory. Retain the unresolved-active-409 marker until all checks pass; on deadline, report a root cancellation hint and block deletion. Explicit `--no-wait` continues to affect only later deletion confirmation.
+**Decision**: Reuse the current `coordinatePurgeCancellationListeners` rounds after root reconciliation. Its member-state check, exhaustive approved-key `CANCELING` listener search and selected-definition drain remain ordered and mandatory. Retain an unresolved active 404 or 409 until all checks pass; on deadline, report a root cancellation hint and block deletion. Explicit `--no-wait` continues to affect only later deletion confirmation.
 
-**Rationale**: The coordinator already handles late listeners, repeated empty searches, job reconciliation, and the shared ten-minute or earlier caller deadline. A 409 cannot authorize deletion or reset that deadline.
+**Rationale**: The coordinator already handles late listeners, repeated empty searches, job reconciliation, and the shared ten-minute or earlier caller deadline. A 404 or 409 cannot authorize deletion or reset that deadline.
 
 **Alternatives considered**: Start a second wait or search only the failed root. That can extend the operation or miss approved descendants. Treat an empty job search as completion. That misses delayed listeners.
 

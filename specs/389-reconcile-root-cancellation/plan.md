@@ -57,7 +57,7 @@ No constitutional exception is required. The plan does not designate a live test
 | `internal/services/processinstance/v89/service.go`, `v810/service.go` | Mark only eligible approved-root cancellation POST failures with typed 404/409 provenance; preserve the underlying status and cause. |
 | `internal/services/processinstance/bulk.go` and focused companion if needed | Return ordered detailed per-root reports and errors to the purge, sharing the existing bulk runner and keeping `CancelProcessInstances` compatible. |
 | `internal/services/common/purge_process_instance.go` | Reuse the approved identity/state validator; place a shared provenance type beside existing process-instance failure helpers if needed. |
-| `internal/services/ops/all_process_definitions_purge_listeners.go` | Reconcile each root, retain unresolved active 409 evidence, and reuse scoped listener rounds and deletion readiness checks. |
+| `internal/services/ops/all_process_definitions_purge_listeners.go` | Reconcile each root, retain unresolved active 404/409 evidence, and reuse scoped listener rounds and deletion readiness checks. |
 | `internal/domain/ops_all_process_definitions_purge_approval.go`, `c8volt/ops/purge_listener_{model,convert}.go` | Add detached, bounded root outcomes to the existing listener report and public result. |
 | `cmd/cmd_views_ops_purge_all_processdefinitions.go`, `cmd/ops_report_purge_all_processdefinitions.go` | Compact configured human diagnostics, safe verbose facts and Markdown parity. Keep the existing JSON envelope. |
 | `cmd/ops_purge_all_processdefinitions.go`, `README.md`, `docs/ops/purge-all-process-definitions.md`, generated `docs/cli/*` | Update source metadata and operator explanation only where behavior changes. Generate CLI docs from source. |
@@ -79,8 +79,8 @@ The [research](research.md) chooses a typed approved-root POST failure marker, o
 
 ### Fresh reconciliation and listener rounds
 
-4. For each marked 404/409, read the exact root key with the same bounded context and stage controls. A genuine exact-key `ErrNotFound` establishes absence. A present root must match key, parent, process-definition key and tenant and have a recognized state. Terminal or absent proceeds as already stopped without claiming POST acceptance. A matching active 409 enters listener rounds as unresolved. A matching active 404, suspended/unknown state, mismatch or failed read blocks. Keep the root's original request status and error independently of the fresh read.
-5. Continue using `checkPurgeCancellationRound`: observe all approved members, complete only eligible jobs on frozen keys, repeat after empty searches while any member is unfinished, then perform a complete post-stop search and selected-definition drain. Refresh unresolved root outcomes from valid member observations. If an active 409 never stops, finish at the shared deadline with a root-cancellation hint and no deletion. A different failure keeps its own blocker. Do not reset the deadline or reinterpret explicit `--no-wait`.
+4. For each marked 404/409, read the exact root key with the same bounded context and stage controls. A genuine exact-key `ErrNotFound` establishes absence. A present root must match key, parent, process-definition key and tenant and have a recognized state. Terminal or absent proceeds as already stopped without claiming POST acceptance. A matching active root after either response enters listener rounds as unresolved. Suspended/unknown state, mismatch or failed read blocks. Keep the root's original request status and error independently of the fresh read.
+5. Continue using `checkPurgeCancellationRound`: observe all approved members, complete only eligible jobs on frozen keys, repeat after empty searches while any member is unfinished, then perform a complete post-stop search and selected-definition drain. Refresh unresolved root outcomes from valid member observations. If an active 404 or 409 never stops, finish at the shared deadline with a root-cancellation hint and no deletion. A different failure keeps its own blocker. Do not reset the deadline or reinterpret explicit `--no-wait`.
 6. Permit the existing history and definition deletion path only after all three readiness checks pass. Preserve child-first exact history deletion, later definition confirmation, partial evidence and existing no-work behavior. Recheck context before the deletion transition. The added root evidence is never a substitute for scope or drain proof.
 
 ### Result, audit and error path
@@ -94,7 +94,7 @@ The [research](research.md) chooses a typed approved-root POST failure marker, o
 | Requirements | Outcomes | Isolated evidence to add or extend |
 | --- | --- | --- |
 | FR-001–FR-003 | SC-001, SC-003 | Ordered per-root error/status and provenance on 8.9 POST 404 and 8.10 POST 409; no qualification from precheck/unrelated 404/409; mixed roots and fail-fast. |
-| FR-004–FR-006 | SC-001–SC-003 | Fresh exact-key absence/terminal/active reads, identity mismatch, active 404 block, delayed scoped listener, one submission per job and no scope expansion. |
+| FR-004–FR-006 | SC-001–SC-003 | Fresh exact-key absence/terminal/active reads, identity mismatch, active 404/409 listener handling, delayed scoped listener, one submission per job and no scope expansion. |
 | FR-007–FR-008 | SC-004–SC-005 | Active 409 timeout, post-stop exhaustive search, definition drain, explicit no-wait, interruption and zero deletion on every failed gate. |
 | FR-009–FR-010 | SC-003, SC-004, SC-006 | Domain/public copy, JSON and Markdown parity, safe plain/structured logger routing, quiet/WARN, verbose, both DEBUG routes, partial result and original exit. Ordinary purge regressions. |
 

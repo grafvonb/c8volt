@@ -25,9 +25,9 @@ Expected: root outcomes stay in approved order; the original cancellation API re
 Extend `internal/services/ops/all_process_definitions_purge_listeners_test.go` with isolated coordinator scenarios for:
 
 - 8.9 POST 404 followed by exact-key absence or an identity-matched terminal root;
-- 8.10 POST 409 followed by a matching active root, at least one complete empty listener search, a later eligible `CANCELING` job, and eventual terminal observation;
-- mixed accepted, reconciled, failed and unstarted roots; active 404; changed key, parent, definition or tenant; suspended/unknown or unreadable state; and a POST failure unrelated to root cancellation;
-- an active 409 that never stops by the shared deadline, including explicit `--no-wait`;
+- 8.9 POST 404 and 8.10 POST 409 followed by a matching active root, at least one complete empty listener search, a later eligible `CANCELING` job, and eventual terminal observation;
+- mixed accepted, reconciled, failed and unstarted roots; changed key, parent, definition or tenant; suspended/unknown or unreadable state; and a POST failure unrelated to root cancellation;
+- an active 404 or 409 that never stops by the shared deadline, including explicit `--no-wait`;
 - partial listener work followed by a blocker, with zero history and definition deletion.
 
 ```sh
