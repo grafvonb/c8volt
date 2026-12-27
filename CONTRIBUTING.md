@@ -51,6 +51,10 @@ or security behavior, update the related docs in the same pull request.
 
 ## Tests and Coverage
 
+See [GitHub Actions Workflows: Overview](./.github/README.md) for all CI and
+publishing paths, and [Testing](./.github/CI_TEST_WORKFLOWS.md) for the
+core and full test suites.
+
 Run `make test-core` for the race-enabled development suite. It runs the default
 tests in every package except the selected `cmd` cases listed in
 `scripts/test-core-full-only.txt`; new tests run in core by default. Branch
