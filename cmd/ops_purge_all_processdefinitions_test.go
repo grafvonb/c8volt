@@ -163,8 +163,9 @@ func TestOpsPurgeAllProcessDefinitionsHelpDocumentsCommandShape(t *testing.T) {
 func TestPurgeSkipListenersHelpAndValidation(t *testing.T) {
 	for _, alias := range []string{"all-pds", "apd"} {
 		assertCommandHelpOutput(t, []string{"ops", "purge", alias}, []string{
-			"--skip-listeners", "CANCELING", "TASK_LISTENER", "skips their handler logic",
-			"fresh complete listener search", "C89_SimpleUserTask --force --skip-listeners --dry-run",
+			"--skip-listeners", "CANCELING", "TASK_LISTENER", "skipping their handlers",
+			"complete scoped listener search", "--no-wait skips deletion confirmation only",
+			"C89_SimpleUserTaskWithCancelingLsnr --force --skip-listeners --dry-run",
 		}, nil)
 	}
 	for _, mode := range []string{"--dry-run", "--auto-confirm", "--automation"} {

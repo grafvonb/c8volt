@@ -95,7 +95,7 @@ func TestOpsRepairCommandDefinesNoTopLevelKeyFlag(t *testing.T) {
 func TestOpsMutationHelpDocumentsTenantContextOrder(t *testing.T) {
 	for _, command := range []*cobra.Command{opsPurgeAllProcessDefinitionsCmd, opsPurgeOrphanProcessInstancesCmd, opsPurgeProcessInstancesWithIncidentsCmd, opsExecuteRetentionPolicyCmd, opsRepairIncidentCmd, opsRepairProcessInstanceCmd} {
 		require.Contains(t, command.Long, "--dry-run")
-		require.Contains(t, command.Long, "--auto-confirm for unattended")
+		require.Regexp(t, `--auto-confirm( or supported --automation)? for unattended`, command.Long)
 		require.Contains(t, command.Long, "--report-file")
 	}
 }
