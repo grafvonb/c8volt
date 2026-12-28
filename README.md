@@ -74,21 +74,22 @@ c8volt update job --key <job-key> --set-retries 3 --dry-run
 c8volt resolve incident --key <incident-key> --dry-run
 ```
 
-Inspect jobs by process scope with [`get job`](docs/cli/c8volt_get_job.md) and preview completion with [`update job --complete`](docs/cli/c8volt_update_job.md).
+Inspect jobs by key or process scope with [`get job`](docs/cli/c8volt_get_job.md) and preview completion with [`update job --complete`](docs/cli/c8volt_update_job.md):
 
 ```bash
-c8volt get job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING
-c8volt update job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING --complete --dry-run
-c8volt get job --pi-key 2251799813711000,2251799813711001 --state created --keys-only
+c8volt get job -b order --pi-state active --limit 10
+c8volt update job -b order --pi-state active --complete --dry-run
 ```
 
-Job and process filters combine with AND. Use `--state` for job state and `--pi-state` for instance state. An active instance can own a listener for the `CANCELING` event. Use `--pi-key` for explicit owning instances, or use process search filters such as `-b`, `--pd-key`, `--pi-state`, or variables. `--pd-version` and `--pd-version-tag` require `-b`. `--limit` caps matching jobs and `--total` counts them across pages. An exhausted empty scope returns an empty result. Incomplete discovery fails the command.
+Job and process filters combine with AND. `--state` selects job state; `--pi-state` selects instance state. Use `--pi-key` for explicit owning instances instead of process search filters such as `-b`, `--pd-key`, `--pi-state`, or variables. `--pd-version` and `--pd-version-tag` require `-b`. Scoped job type, worker and element ID filters match literally, including surrounding whitespace. `--limit` caps matching jobs, and `--total` counts them across pages. Complete empty discovery returns an empty result; incomplete discovery fails.
 
-When using process search filters or multiple owning instances, both commands match job type, worker and element ID literally, including surrounding whitespace.
+Inspection and update discover jobs independently, so the matching set can change. An update freezes process membership and selected job keys before confirmation, then rechecks each job before completion.
 
-Manual task-listener completion skips its handler. Job inspection and a later update select jobs independently, so the matching set can change. An update finishes discovery and freezes process membership and selected job keys before confirmation. It rechecks each selected job before completion.
+For cancellation listeners, narrow the selection before completion. An active instance can own a `CANCELING` listener; completing it manually skips its handler:
 
-If writing the job completion result to stdout fails, the command logs one error. A discovery or completion failure still determines the exit code.
+```bash
+c8volt update job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING --complete --dry-run
+```
 
 [Inspect native user tasks](docs/cli/c8volt_get_user-task.md) and [assign or complete them](docs/cli/c8volt_update_user-task.md):
 
@@ -173,27 +174,13 @@ These playbooks are a c8volt highlight for special operational cases: incident r
 | Remove definitions and history | `ops purge all-process-definitions` | [Definition purge](docs/ops/purge-all-process-definitions.md) |
 | Verify deployment and runtime | `ops execute smoke-test` | [Smoke test](docs/ops/execute-smoke-test.md) |
 
-On Camunda 8.9 and 8.10, process-definition purge with `--force --skip-listeners`
-can complete pending `CANCELING` jobs of kind `TASK_LISTENER` on approved
-instances while cancellation is underway. This skips their handler logic.
-Preview the affected roots and instances before deciding. Cancellation can
-create listener jobs after the preview.
+Preview selected definition versions and affected instances before deletion. Unfinished instances block an ordinary purge; `--force` cancels affected roots and waits for them to drain. By default, confirm deletion and wait for its outcome.
 
-On retry, a root cancellation request that returns 404 or 409 can be reconciled
-if a fresh read confirms that the approved root is absent or stopped. Either
-response for the same still-active root can continue scoped listener handling
-while the purge waits for it to stop. Neither response counts as an accepted
-request. An unresolved root at the purge deadline blocks deletion even with
-`--no-wait`.
+On Camunda 8.9 and 8.10, `--force --skip-listeners` can complete pending `CANCELING` jobs of kind `TASK_LISTENER` on approved instances, skipping their handlers. A preview shows the affected scope, but cancellation may create listener jobs later. Before deletion, approved instances must stop, a complete scoped search must find no pending cancellation listeners, all targeted listener outcomes must be resolved, and selected definitions must have no unfinished instances. See the [definition purge guide](docs/ops/purge-all-process-definitions.md) for retry and `--no-wait` behavior.
 
 ```bash
-c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run
+c8volt ops purge all-process-definitions -b C89_SimpleUserTaskWithCancelingLsnr --force --skip-listeners --dry-run
 ```
-
-Before deletion, the approved instances must stop, a fresh complete scoped
-search must find no pending cancellation listeners, and all targeted outcomes
-must be resolved. The selected definitions must also have no unfinished
-instances. Only explicit `--no-wait` skips deletion confirmation.
 
 ## Fast start
 

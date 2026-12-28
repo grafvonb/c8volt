@@ -9,23 +9,22 @@ Purge all selected process definitions
 
 ### Synopsis
 
-Delete selected process definitions and associated history.
+Delete selected process definitions and associated history. Select
+definitions by key or filters and use --dry-run to review their affected scope.
+Unfinished instances block deletion. With --force, the workflow cancels
+affected roots and waits for them to stop. By default, confirm removal and
+wait for deletion outcomes.
 
-Unfinished instances block deletion. --force cancels affected roots and waits
-for them to stop; suspended instances count on c8.10+.
-Ordinary --force checks affected instances for pending CANCELING TASK_LISTENER
-jobs before confirmation and during cancellation.
+Ordinary --force reports pending CANCELING task listeners but does not complete
+them. On Camunda 8.9 and 8.10, --force --skip-listeners can complete eligible
+TASK_LISTENER jobs in the approved scope, skipping their handlers; cancellation
+may create more jobs after preview. Before deletion, approved instances must
+stop, a complete scoped listener search must find no pending jobs, and selected
+definitions must drain. Every targeted listener outcome must be resolved.
 
-With --force, --skip-listeners completes eligible jobs and skips their handler logic.
-Cancellation can create more jobs after preview. On retry, 404/409 root
-requests require fresh state reconciliation. An approved root still active after
-either response can continue scoped listener handling within the purge deadline.
-Before deletion, approved instances must stop, a fresh complete listener search
-must find no pending jobs, and selected definitions must drain. --no-wait skips
-deletion confirmation only.
-
-Use --dry-run to review scope, --auto-confirm for unattended runs, and
---report-file to save an audit.
+Use --auto-confirm or supported --automation for unattended approval.
+--no-wait skips deletion confirmation only. Use --report-file to save an audit.
+See the definition purge guide for retry behavior and audit details.
 
 ```
 c8volt ops purge all-process-definitions [flags]
@@ -36,7 +35,7 @@ c8volt ops purge all-process-definitions [flags]
 ```
   c8volt ops purge all-process-definitions --bpmn-process-id order --dry-run
   c8volt ops purge all-process-definitions --bpmn-process-id order --force --report-file purge.md
-  c8volt ops purge all-process-definitions -b C89_SimpleUserTask --force --skip-listeners --dry-run
+  c8volt ops purge all-process-definitions -b C89_SimpleUserTaskWithCancelingLsnr --force --skip-listeners --dry-run
 ```
 
 ### Options
