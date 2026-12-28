@@ -131,6 +131,8 @@
 
 ## Documentation And Generated Artifacts
 - Keep user-facing documentation and examples aligned with behavior changes.
+- In command help and operator guides, explain the ordinary path first: selection, preview where supported, approval where required, execution, and default outcome confirmation. Keep conditional safety requirements beside the step they govern. Describe unattended approval, specialized mutations, reduced waiting, and unusual retry or failure behavior afterward, close to the affected step; add separate sections when they help operators scan the guide.
+- Lead examples with ordinary preview and confirmed execution where applicable. Put specialized examples with the mode they demonstrate. Keep README and public entry pages concise and link to the relevant guide for operational safeguards.
 - When command behavior, flags, aliases, examples, or output contracts change, update command source metadata and regenerate CLI docs with `make docs-content`.
 - Do not hand-edit generated CLI docs under `docs/cli/*` when the command source can regenerate them.
 - For generated Camunda clients, prefer updating the OpenAPI mutation or refresh workflow under `api/` and regenerating clients.
