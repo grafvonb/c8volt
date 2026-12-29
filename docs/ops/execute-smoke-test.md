@@ -25,6 +25,26 @@ Execution creates and deletes cluster data. Cleanup tracks every deployed fixtur
 
 Deployment and instance creation are confirmed before inspecting the families.
 
+### Basic command flow
+
+The boxes show the closest standalone CLI commands. The ops command coordinates
+these steps through services; it does not run the commands as subprocesses.
+
+```mermaid
+flowchart TB
+    A["get cluster topology<br/>Check cluster connectivity"]
+    A -- "--dry-run" --> Z["Show planned steps without changing cluster data"]
+    A -- "Execute" --> B["deploy process-definition<br/>Deploy the bundled fixture and dependencies"]
+    B --> C["run process-instance<br/>Start the requested instances"]
+    C --> D["walk process-instance<br/>Inspect the created families"]
+    D --> E["delete process-instance<br/>Remove the created families"]
+    E --> F["get process-instance<br/>For each deployed definition, check for unrelated instances"]
+    F -- "Unused" --> G["delete process-definition<br/>Remove eligible deployed definitions"]
+    F -- "In use" --> H["Retain the definition and report why"]
+    G --> I["Report the observed outcome"]
+    H --> I
+```
+
 See the [shared ops controls](/ops/#shared-controls) for discovery, confirmation, tenant scope, and reports.
 
 [Command reference](/cli/c8volt_ops_execute_smoke-test) · [config test-connection](/cli/c8volt_config_test-connection) · [run process-instance](/cli/c8volt_run_process-instance) · [walk process-instance](/cli/c8volt_walk_process-instance)

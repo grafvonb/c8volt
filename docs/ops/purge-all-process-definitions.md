@@ -27,6 +27,36 @@ Unfinished instances block deletion. `--force` cancels affected roots, waits for
 
 By default, confirm definition removal and any returned history-deletion batch. Required drain checks run before deletion. Deferred history deletion without a returned batch cannot be independently confirmed.
 
+### Basic command flow
+
+This diagram shows the closest standalone CLI commands for each operation. The
+ops command coordinates these steps through services; it does not run the
+commands as subprocesses.
+
+```mermaid
+flowchart TB
+    A["get process-definition<br/>Select versions"] --> B["get process-instance<br/>Inspect affected families"]
+    B -- "No unfinished instances" --> P["get process-definition<br/>Confirm zero unfinished instances for each selected definition"]
+    B -- "Unfinished; no --force" --> X["Stop: deletion is blocked"]
+    B -- "Unfinished; --force" --> D["cancel process-instance<br/>Request root cancellation"]
+
+    D -- "Ordinary --force" --> F["get process-instance<br/>Wait for affected instances to become terminal or absent"]
+    D -- "With --skip-listeners" --> J["get job<br/>Search approved scope for CANCELING task listeners"]
+    J -- "Pending jobs" --> L["update job --complete<br/>Skip those handlers"]
+    J -- "None found" --> G["Confirm approved instances are terminal or absent<br/>and no pending CANCELING task listeners remain"]
+    L --> G
+    F --> P
+    G --> P
+
+    P -- "Fail" --> Y["Stop without deleting"]
+    P -- "Pass" --> H["delete process-instance<br/>Remove history, children first"]
+    H --> I["delete process-definition<br/>Remove selected versions"]
+    I --> Z["Confirm deletion result"]
+```
+
+With `--skip-listeners`, scoped job searches and completions repeat while
+cancellation drains. The diagram shows one pass so the flow stays top to bottom.
+
 ## When cancellation must drain
 
 For ordinary `--force`, the preview checks affected process instances for pending `CANCELING` task listener jobs. A finding appears before confirmation. The purge checks again while cancellation waits, since jobs can appear later. These checks are read only; a worker must handle a pending listener before cancellation can finish. A failed or incomplete check reports that its result is unknown, and a pending job alone does not prove that its worker is unavailable. The ordinary purge never completes listener jobs.

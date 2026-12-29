@@ -26,6 +26,20 @@ Durations use values such as `30s`, `5m`, or `24h`; `1d` is not supported. Liste
 
 Use `--json` for structured analysis or `--keys-only` for matching process-instance keys.
 
+### Basic command flow
+
+The boxes show the closest standalone CLI commands. The ops command coordinates
+these reads through services; it does not run the commands as subprocesses.
+
+```mermaid
+flowchart TB
+    A["get process-instance<br/>Select exact keys or discover instances"] --> B["get element<br/>Read runtime element timelines"]
+    B -- "Ordinary analysis" --> D["Compare process and element durations<br/>Apply requested thresholds"]
+    B -- "--with-listeners enabled" --> C["get job<br/>Include listener waiting time"]
+    C --> D
+    D --> E["Return matching instances and their element timelines"]
+```
+
 See the [shared ops controls](/ops/#shared-controls) for discovery, confirmation, tenant scope, and reports.
 
 [Command reference](/cli/c8volt_ops_analyse_slow-process-instances) · [get process-instance](/cli/c8volt_get_process-instance) · [get element](/cli/c8volt_get_element) · [get job](/cli/c8volt_get_job)
