@@ -73,6 +73,11 @@ workflow and are not part of these targets.
 
 ## Local Documentation Site
 
+Run `make docs-content` to generate the CLI reference and homepage from command
+metadata and `README.md`. These outputs are ignored by Git; edit their sources
+instead. The `docs-site-build` and `docs-site-serve` targets generate them before
+building or serving the site.
+
 The local Jekyll documentation site uses Ruby gems with native extensions.
 Before running `make docs-site-install`, make sure Ruby, Bundler, and a working C
 compiler such as `gcc` or `clang` are available on `PATH`. On Debian or Ubuntu

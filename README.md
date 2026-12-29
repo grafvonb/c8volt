@@ -67,9 +67,9 @@ Post-creation business-ID assignment requires an active root without an ID and u
 
 ## Standard commands for everyday operations
 
-Inspect process definitions and instances, walk execution trees, and examine runtime elements, variables, incidents, jobs, and execution/task listeners. Cluster, license, tenant, and resource inspection complement deployment, recovery, and cleanup commands. See the [command tree](docs/cli/command-tree.md) for the complete surface.
+Inspect process definitions and instances, walk execution trees, and examine runtime elements, variables, incidents, jobs, and execution/task listeners. Cluster, license, tenant, and resource inspection complement deployment, recovery, and cleanup commands. See the [command tree](https://c8volt.info/cli/command-tree/) for the complete surface.
 
-[Deploy BPMN](docs/cli/c8volt_deploy_process-definition.md), [start instances](docs/cli/c8volt_run_process-instance.md), and [wait for completion](docs/cli/c8volt_expect_process-instance.md):
+[Deploy BPMN](https://c8volt.info/cli/c8volt_deploy_process-definition), [start instances](https://c8volt.info/cli/c8volt_run_process-instance), and [wait for completion](https://c8volt.info/cli/c8volt_expect_process-instance):
 
 ```bash
 c8volt deploy process-definition --file order.bpmn
@@ -77,7 +77,7 @@ c8volt run process-instance --bpmn-process-id order --set-vars '{"customerId":"1
 c8volt expect process-instance --key <process-instance-key> --state completed
 ```
 
-[Inspect process instances](docs/cli/c8volt_get_process-instance.md), then preview [variable updates](docs/cli/c8volt_update_process-instance.md) or [incident resolution](docs/cli/c8volt_resolve_incident.md):
+[Inspect process instances](https://c8volt.info/cli/c8volt_get_process-instance), then preview [variable updates](https://c8volt.info/cli/c8volt_update_process-instance) or [incident resolution](https://c8volt.info/cli/c8volt_resolve_incident):
 
 ```bash
 c8volt get process-instance --key <process-instance-key> --with-elements --with-listeners
@@ -85,7 +85,7 @@ c8volt update process-instance --key <process-instance-key> --set-vars '{"approv
 c8volt resolve incident --key <incident-key> --dry-run
 ```
 
-[Inspect or search jobs](docs/cli/c8volt_get_job.md), then [update them](docs/cli/c8volt_update_job.md):
+[Inspect or search jobs](https://c8volt.info/cli/c8volt_get_job), then [update them](https://c8volt.info/cli/c8volt_update_job):
 
 ```bash
 c8volt get job --state failed --limit 10
@@ -96,7 +96,7 @@ c8volt update job -b order --pi-state active --complete --dry-run
 
 `get job` can inspect one job or combine job and process filters. `update job` can change retries or timeout, complete selected jobs, fail a job, or report a BPMN error. See the command reference for selection rules and listener-specific cautions.
 
-[Inspect native user tasks](docs/cli/c8volt_get_user-task.md) and [assign or complete them](docs/cli/c8volt_update_user-task.md):
+[Inspect native user tasks](https://c8volt.info/cli/c8volt_get_user-task) and [assign or complete them](https://c8volt.info/cli/c8volt_update_user-task):
 
 ```bash
 c8volt get user-task --assignee alice --with-vars --limit 10
@@ -104,14 +104,14 @@ c8volt update user-task --key <user-task-key> --set-assignee alice --dry-run
 c8volt update user-task --key <user-task-key> --complete --set-vars '{"approved":true}'
 ```
 
-[Inspect runtime elements](docs/cli/c8volt_get_element.md) and [update variables at an exact scope](docs/cli/c8volt_update_element.md):
+[Inspect runtime elements](https://c8volt.info/cli/c8volt_get_element) and [update variables at an exact scope](https://c8volt.info/cli/c8volt_update_element):
 
 ```bash
 c8volt get element --key <element-instance-key> --with-vars
 c8volt update element --key <element-instance-key> --set-vars '{"approved":true}' --dry-run
 ```
 
-[Suspend](docs/cli/c8volt_suspend_process-instance.md) or [resume](docs/cli/c8volt_resume_process-instance.md) an instance and its eligible descendants (new in c8.10). Ancestors and siblings are excluded:
+[Suspend](https://c8volt.info/cli/c8volt_suspend_process-instance) or [resume](https://c8volt.info/cli/c8volt_resume_process-instance) an instance and its eligible descendants (new in c8.10). Ancestors and siblings are excluded:
 
 ```bash
 c8volt suspend process-instance --key <process-instance-key> --tree --dry-run
@@ -124,7 +124,7 @@ Replace `<...>` placeholders with real keys. Short aliases such as `pi`, `pd`, a
 
 A selected instance may belong to a larger execution tree. c8volt follows its ancestry to the root and discovers the affected descendants. Selecting one child can therefore affect its parent, siblings, and other descendants. Overlapping selections are grouped by root.
 
-Use [walk](docs/cli/c8volt_walk_process-instance.md) to inspect those relationships and `--dry-run` to preview the mutation scope:
+Use [walk](https://c8volt.info/cli/c8volt_walk_process-instance) to inspect those relationships and `--dry-run` to preview the mutation scope:
 
 ```bash
 c8volt walk process-instance --key <child-instance-key> --with-incidents
@@ -144,7 +144,7 @@ c8volt delete process-instance --key <root-instance-key> --force
 
 Filters select starting instances; traversal determines the affected family. `--limit` bounds selected matches, not the number of relatives affected. Empty completed searches finish without confirmation or mutation.
 
-Definition cleanup checks unfinished work before deletion. With `--force`, it cancels affected roots, verifies that no unfinished instances remain, and coordinates instance-history and definition deletion. Suspended instances count as unfinished (c8.10+). Deferred history deletion without a returned batch cannot be independently confirmed by definition disappearance; see [delete process-definition](docs/cli/c8volt_delete_process-definition.md).
+Definition cleanup checks unfinished work before deletion. With `--force`, it cancels affected roots, verifies that no unfinished instances remain, and coordinates instance-history and definition deletion. Suspended instances count as unfinished (c8.10+). Deferred history deletion without a returned batch cannot be independently confirmed by definition disappearance; see [delete process-definition](https://c8volt.info/cli/c8volt_delete_process-definition).
 
 ## Why choose c8volt for operations?
 
@@ -268,7 +268,7 @@ Use `--verbose` for safe per-resource facts and `--debug` for redacted HTTP diag
 
 ## Documentation and project
 
-- [CLI reference](./docs/cli/index.md) and [command tree](docs/cli/command-tree.md)
+- [CLI reference](./docs/cli/index.md) and [command tree](https://c8volt.info/cli/command-tree/)
 - [Ops playbooks](docs/ops/index.md) and [configuration](https://c8volt.info/configuration/)
 - [Contributing](./CONTRIBUTING.md), [security](./SECURITY.md), and [trademarks](./TRADEMARKS.md)
 - [License](./LICENSE), [copyright](./COPYRIGHT), and [notices](./NOTICE.md)

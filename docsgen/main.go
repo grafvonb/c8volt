@@ -55,6 +55,9 @@ func main() {
 			if err := doc.GenMarkdownTreeCustom(root, *out, prep, link); err != nil {
 				log.Fatal(err)
 			}
+			if err := removeStaleCLIReferencePages(root, *out); err != nil {
+				log.Fatal(err)
+			}
 			if err := syncCLICommandTree(root, filepath.Join(*out, "command-tree.md")); err != nil {
 				log.Fatal(err)
 			}
@@ -146,6 +149,41 @@ func commandReferenceName(command *cobra.Command) string {
 	return docsLinkName(strings.ReplaceAll(command.CommandPath(), " ", "_") + ".md")
 }
 
+// removeStaleCLIReferencePages removes command pages from earlier command trees.
+// The c8volt*.md namespace in the CLI directory is reserved for generated pages.
+func removeStaleCLIReferencePages(root *cobra.Command, out string) error {
+	expected := make(map[string]struct{})
+	var collect func(*cobra.Command)
+	collect = func(command *cobra.Command) {
+		if command != root && !command.IsAvailableCommand() {
+			return
+		}
+		expected[commandReferenceName(command)+".md"] = struct{}{}
+		for _, child := range command.Commands() {
+			collect(child)
+		}
+	}
+	collect(root)
+
+	files, err := filepath.Glob(filepath.Join(out, "c8volt*.md"))
+	if err != nil {
+		return fmt.Errorf("list generated CLI pages: %w", err)
+	}
+	for _, path := range files {
+		name := filepath.Base(path)
+		if name != "c8volt.md" && !strings.HasPrefix(name, "c8volt_") {
+			continue
+		}
+		if _, ok := expected[name]; ok {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("remove stale CLI page %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
 func commandReferenceLink(command *cobra.Command) string {
 	return docsReferenceLink(commandReferenceName(command))
 }
@@ -203,6 +241,16 @@ func rewriteDocsIndexLinks(body string) string {
 	body = strings.ReplaceAll(body, "](docs/ops/index.md)", "](./ops/)")
 	body = strings.ReplaceAll(body, "](./docs/ops/index.md)", "](./ops/)")
 	body = cliReferenceLinkTargetPattern.ReplaceAllString(body, "](./cli/$2)")
+	body = hostedCLIReferenceLinkTargetPattern.ReplaceAllStringFunc(body, func(linkTarget string) string {
+		matches := hostedCLIReferenceLinkTargetPattern.FindStringSubmatch(linkTarget)
+		if len(matches) != 2 {
+			return linkTarget
+		}
+		if matches[1] == "command-tree" || matches[1] == "c8volt" {
+			return "](./cli/" + matches[1] + "/)"
+		}
+		return "](./cli/" + matches[1] + ")"
+	})
 	body = opsPlaybookLinkTargetPattern.ReplaceAllString(body, "](./ops/$2/)")
 
 	body = rewriteGovernanceLinks(body)
@@ -211,11 +259,12 @@ func rewriteDocsIndexLinks(body string) string {
 }
 
 var (
-	docsIndexExcludePattern       = regexp.MustCompile(`(?s)<!--\s*docs-index-exclude-start\s*-->.*?<!--\s*docs-index-exclude-end\s*-->\s*`)
-	cliReferenceLinkTargetPattern = regexp.MustCompile(`\]\((\./)?docs/cli/([A-Za-z0-9_.-]+)\.md\)`)
-	opsPlaybookLinkTargetPattern  = regexp.MustCompile(`\]\((\./)?docs/ops/([A-Za-z0-9_.-]+)\.md\)`)
-	governanceLinkTargetPattern   = regexp.MustCompile(`\]\((\./)?([A-Za-z0-9_.-]+)\)`)
-	governanceDocs                = map[string]string{
+	docsIndexExcludePattern             = regexp.MustCompile(`(?s)<!--\s*docs-index-exclude-start\s*-->.*?<!--\s*docs-index-exclude-end\s*-->\s*`)
+	cliReferenceLinkTargetPattern       = regexp.MustCompile(`\]\((\./)?docs/cli/([A-Za-z0-9_.-]+)\.md\)`)
+	hostedCLIReferenceLinkTargetPattern = regexp.MustCompile(`\]\(https://c8volt\.info/cli/(c8volt[A-Za-z0-9_.-]*|command-tree)/?\)`)
+	opsPlaybookLinkTargetPattern        = regexp.MustCompile(`\]\((\./)?docs/ops/([A-Za-z0-9_.-]+)\.md\)`)
+	governanceLinkTargetPattern         = regexp.MustCompile(`\]\((\./)?([A-Za-z0-9_.-]+)\)`)
+	governanceDocs                      = map[string]string{
 		"code_of_conduct.md": "CODE_OF_CONDUCT.md",
 		"contributing.md":    "CONTRIBUTING.md",
 		"copyright":          "COPYRIGHT",

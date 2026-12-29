@@ -135,6 +135,7 @@
 - Lead examples with ordinary preview and confirmed execution where applicable. Put specialized examples with the mode they demonstrate. Keep README and public entry pages concise and link to the relevant guide for operational safeguards.
 - When command behavior, flags, aliases, examples, or output contracts change, update command source metadata and regenerate CLI docs with `make docs-content`.
 - Do not hand-edit generated CLI docs under `docs/cli/*` when the command source can regenerate them.
+- Generated `docs/index.md`, `docs/cli/c8volt*.md`, and `docs/cli/command-tree.md` are build outputs and stay out of Git. Keep authored CLI pages tracked, and link to published CLI pages from the README so GitHub links work without generated files.
 - For generated Camunda clients, prefer updating the OpenAPI mutation or refresh workflow under `api/` and regenerating clients.
 - Speckit memory under `.speckit/memory` and feature artifacts under `specs/` are project context and should be preserved.
 

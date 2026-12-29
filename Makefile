@@ -214,6 +214,7 @@ integration-cli-common-preflight: ## Run nonmutating inventory, manifest, profil
 	$(C8VOLT_IT_GO_TEST) $(C8VOLT_IT_GO_TEST_FLAGS) -run '^(TestCommandInventory|TestCoverageManifest|TestCoverageManifestValidationReportsMissingAndStalePaths|TestCoverageManifestValidationReportsMissingLeafFlags|TestBehavioralScenarioCatalogCoversConvergenceContract|TestCoreBehavioralCoverage|TestProfiles|TestReadOnlySmoke)$$' -count=1 -timeout=$(C8VOLT_IT_TIMEOUT)
 
 integration-cli-common-examples: integration-test-confirm ## Run example validation, including eligible disposable-target mutations.
+	$(MAKE) --no-print-directory docs-content
 	$(C8VOLT_IT_GO_TEST) $(C8VOLT_IT_GO_TEST_FLAGS) -run '^TestExamples$$' -count=1 -timeout=$(C8VOLT_IT_TIMEOUT)
 
 integration-cli-batch: integration-test-confirm ## Run focused Camunda 8.10 batch lifecycle and process-definition draining validation.
