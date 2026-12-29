@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/task"
 	"github.com/spf13/cobra"
 )
@@ -130,27 +129,21 @@ func renderUpdateUserTaskVariableResults(cmd *cobra.Command, results task.UserTa
 	if commandUsesSharedEnvelope(cmd, pickMode()) {
 		return renderCommandResult(cmd, results)
 	}
-	return renderUpdateUserTaskVariableResultsHumanOrKeys(cmd, results)
+	return renderUpdateUserTaskVariableResultsHumanOrKeys(cmd, results, false)
 }
 
 // renderUpdateUserTaskVariableFailure preserves partial task outcomes in the single selected result surface.
 func renderUpdateUserTaskVariableFailure(cmd *cobra.Command, results task.UserTaskVariableUpdateResults, operationErr error) error {
 	if commandUsesSharedEnvelope(cmd, pickMode()) {
-		normalized := ferrors.Normalize(operationErr)
-		class := string(ferrors.Classify(normalized))
-		return renderResultEnvelope(cmd, ResultEnvelope[task.UserTaskVariableUpdateResults]{
-			Outcome: outcomeForError(normalized),
-			Class:   class,
-			Command: commandPath(cmd),
-			Payload: results,
-			Detail:  &ResultDetail{Message: strings.TrimSpace(normalized.Error()), Class: class},
-		})
+		envelope := resultEnvelopeForError(cmd, operationErr)
+		envelope.Payload = results
+		return renderResultEnvelope(cmd, envelope)
 	}
-	return renderUpdateUserTaskVariableResultsHumanOrKeys(cmd, results)
+	return renderUpdateUserTaskVariableResultsHumanOrKeys(cmd, results, true)
 }
 
 // renderUpdateUserTaskVariableResultsHumanOrKeys keeps keys-only pure and human results compact.
-func renderUpdateUserTaskVariableResultsHumanOrKeys(cmd *cobra.Command, results task.UserTaskVariableUpdateResults) error {
+func renderUpdateUserTaskVariableResultsHumanOrKeys(cmd *cobra.Command, results task.UserTaskVariableUpdateResults, failedOperation bool) error {
 	if pickMode() == RenderModeKeysOnly {
 		for _, item := range results.Items {
 			if item.Status == task.UserTaskVariableUpdateStatusConfirmed || item.Status == task.UserTaskVariableUpdateStatusSubmitted {
@@ -163,6 +156,12 @@ func renderUpdateUserTaskVariableResultsHumanOrKeys(cmd *cobra.Command, results 
 	}
 	confirmedOrSubmitted, unchanged, failed, skipped := userTaskVariableUpdateResultCounts(results)
 	for _, item := range results.Items {
+		if failedOperation {
+			if flagVerbose {
+				renderHumanLine(cmd, "updated user-task %s: %s; mutation accepted: %t%s", item.Key, knownMutationOutcome(string(item.Status)), item.MutationAccepted, formatUserTaskVariableScopeOutcomes(item))
+			}
+			continue
+		}
 		switch item.Status {
 		case task.UserTaskVariableUpdateStatusConfirmed:
 			renderHumanLine(cmd, "updated user-task %s: confirmed%s", item.Key, formatUserTaskVariableScopeOutcomes(item))
@@ -171,13 +170,13 @@ func renderUpdateUserTaskVariableResultsHumanOrKeys(cmd *cobra.Command, results 
 		case task.UserTaskVariableUpdateStatusUnchanged:
 			renderHumanLine(cmd, "updated user-task %s: unchanged", item.Key)
 		case task.UserTaskVariableUpdateStatusConfirmationFailed:
-			renderHumanLine(cmd, "updated user-task %s: confirmation failed: %s%s", item.Key, item.Error, formatUserTaskVariableScopeOutcomes(item))
+			renderHumanLine(cmd, "updated user-task %s: confirmation failed%s", item.Key, formatUserTaskVariableScopeOutcomes(item))
 		case task.UserTaskVariableUpdateStatusMutationFailed:
-			renderHumanLine(cmd, "updated user-task %s: mutation failed: %s%s", item.Key, item.Error, formatUserTaskVariableScopeOutcomes(item))
+			renderHumanLine(cmd, "updated user-task %s: mutation failed%s", item.Key, formatUserTaskVariableScopeOutcomes(item))
 		case task.UserTaskVariableUpdateStatusSkipped:
 			renderHumanLine(cmd, "updated user-task %s: skipped%s", item.Key, formatUserTaskVariableScopeOutcomes(item))
 		default:
-			renderHumanLine(cmd, "updated user-task %s: %s", item.Key, item.Status)
+			renderHumanLine(cmd, "updated user-task %s: %s", item.Key, knownMutationOutcome(string(item.Status)))
 		}
 	}
 	renderHumanLine(cmd, "updated: %d (confirmed/submitted: %d, unchanged: %d, failed: %d, skipped: %d)", len(results.Items), confirmedOrSubmitted, unchanged, failed, skipped)
@@ -210,7 +209,12 @@ func formatUserTaskVariableScopeOutcomes(item task.UserTaskVariableUpdateResult)
 	}
 	parts := make([]string, 0, len(item.Scopes))
 	for _, scope := range item.Scopes {
-		parts = append(parts, fmt.Sprintf("%s=%s", scope.ScopeKey, scope.Status))
+		status := "unknown"
+		switch scope.Status {
+		case task.ScopeVariableUpdateStatusSubmitted, task.ScopeVariableUpdateStatusMutationFailed, task.ScopeVariableUpdateStatusSkipped:
+			status = string(scope.Status)
+		}
+		parts = append(parts, fmt.Sprintf("%s=%s", scope.ScopeKey, status))
 	}
 	return "; scopes: " + strings.Join(parts, ", ")
 }
@@ -277,4 +281,18 @@ func formatUserTaskVariableScope(scopeKey string, inherited bool) string {
 		return ""
 	}
 	return " (inherited scope " + scopeKey + ")"
+}
+
+// formatUserTaskVariableFailure counts task outcomes, never duplicated physical scope writes.
+func formatUserTaskVariableFailure(results task.UserTaskVariableUpdateResults, operationErr error) string {
+	completed, unchanged, failed, skipped := userTaskVariableUpdateResultCounts(results)
+	accepted := 0
+	reasons := make([]string, 0, len(results.Items))
+	for _, item := range results.Items {
+		if item.MutationAccepted {
+			accepted++
+		}
+		reasons = append(reasons, mutationFailureReason(string(item.Status), item.MutationAccepted, item.ConfirmationStatus))
+	}
+	return fmt.Sprintf("update user-task variables: %d task result(s); mutation accepted: %d, confirmed/submitted: %d, unchanged: %d, failed: %d, skipped: %d; %s; %s", len(results.Items), accepted, completed, unchanged, failed, skipped, boundedMutationFailureGroups(reasons), boundedCommandFailureReason(operationErr))
 }

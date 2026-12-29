@@ -398,6 +398,16 @@ func TestRequestRateMutationSharedStarts(t *testing.T) {
 						}
 						row := opsAllProcessDefinitionsPurgeProcessInstanceJSON("2251799813685321", "2251799813685321", "2251799813685123", state)
 						switch r.URL.Path {
+						case "/v2/jobs/search":
+							require.Equal(t, "purge", operation)
+							var body struct {
+								Filter map[string]any `json:"filter"`
+							}
+							require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+							require.Equal(t, "TASK_LISTENER", body.Filter["kind"])
+							require.Equal(t, "CANCELING", body.Filter["listenerEventType"])
+							require.Equal(t, "2251799813685321", body.Filter["processInstanceKey"])
+							io.WriteString(w, `{"items":[],"page":{"totalItems":0}}`)
 						case "/v2/process-definitions/search":
 							fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, opsAllProcessDefinitionsPurgeDefinitionJSON("2251799813685123", "invoice", 1))
 						case "/v2/process-definitions/2251799813685123":

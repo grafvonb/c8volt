@@ -13,12 +13,17 @@ var (
 	flagResolveIncidentKeys []string
 )
 
+// resolveIncidentCmd resolves explicit incident keys and retains partial failure evidence.
 var resolveIncidentCmd = &cobra.Command{
 	Use:   "incident",
 	Short: "Resolve incidents by key",
 	Long: `Resolve incidents by key.
 
-Provide repeated --key values or newline-separated keys from stdin with '-'. Each unique incident is resolved once. By default c8volt waits until it is no longer active.`,
+Provide repeated --key values or newline-separated keys from stdin with '-'. Each unique incident is resolved once. By default c8volt waits until it is no longer active.
+
+Failures retain partial results and the original exit status, including with --no-wait.
+JSON returns one failed result. Other formats report a compact error with outcome counts;
+use --verbose for per-incident facts and --debug for redacted HTTP diagnostics.`,
 	Example: `  c8volt resolve incident --key <incident-key>
   c8volt resolve incident --key <incident-key> --key <another-incident-key>`,
 	Aliases: []string{"inc"},
@@ -52,13 +57,8 @@ Provide repeated --key values or newline-separated keys from stdin with '-'. Eac
 		}
 
 		results, err := cli.ResolveIncidents(cmd.Context(), keys, flagWorkers, collectOptions()...)
-		renderErr := renderIncidentResolutionResults(cmd, results)
-		if renderErr != nil {
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render resolve incident result: %w", renderErr))
-		}
-		if err != nil {
-			exitAfterRenderedResult(cfg.App.NoErrCodes, fmt.Errorf("resolve incidents: %w", err))
-		}
+		renderErr := renderIncidentResolutionResults(cmd, results, err)
+		finishMutationResult(cmd, log, cfg.App.NoErrCodes, err, renderErr, "resolve incidents", formatIncidentResolutionFailure(results, err))
 	},
 }
 

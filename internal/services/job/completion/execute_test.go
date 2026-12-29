@@ -413,3 +413,84 @@ func TestBulkCompletionExecuteDefaultWorkerPolicy(t *testing.T) {
 		})
 	}
 }
+
+// TestJobProcessScopeExecuteRechecks proves immutable approval and rejects job drift before submitting.
+func TestJobProcessScopeExecuteRechecks(t *testing.T) {
+	for _, name := range []string{"approved", "different owner", "different tenant", "different job predicate",
+		"edited owner", "edited route", "edited page count", "edited observed count", "edited reason", "edited limit", "missing attachment"} {
+		t.Run(name, func(t *testing.T) {
+			scope := &d.ProcessScopeRequest{Keys: []string{"31", "32"}}
+			request := d.CompletionRequest{Selection: d.CompletionSelection{Mode: d.CompletionSelectionSearch,
+				InputForm: d.CompletionInputFilters, Filter: d.CompletionFilter{Type: "cleanup"}, ProcessScope: scope}}
+			batch, err := Prepare(t.Context(), request, "tenant", config.BackoffConfig{}, ReadPorts{
+				ResolveScope: func(_ context.Context, q d.JobSearchQuery, _ ...services.CallOption) (*d.CompiledJobScope, error) {
+					return &d.CompiledJobScope{Request: q.ProcessScope.Clone(), Strategy: d.JobScopeNative,
+						InstanceKeys: []string{"31", "32"}, DiscoveryTenant: "tenant"}, nil
+				},
+				Search: func(_ context.Context, _ d.JobSearchQuery, page d.JobPageRequest, _ ...services.CallOption) (d.JobSearchPage, error) {
+					return d.JobSearchPage{Request: page, Items: []d.Job{{Key: "1", ProcessInstanceKey: "31", State: "CREATED",
+						Type: "cleanup", TenantId: "tenant"}}, RawItemCount: 1, NextFrom: 1, OverflowState: d.ProcessInstanceOverflowStateNoMore}, nil
+				},
+			})
+			require.NoError(t, err)
+			scope.Keys[0] = "99"
+			batch.ScopeEvidence.Scope().InstanceKeys[0] = "88"
+			edited := true
+			switch name {
+			case "edited owner":
+				batch.Candidates[0].ProcessInstanceKey = "32"
+			case "edited route":
+				batch.Selection.ProcessScope = nil
+			case "edited page count":
+				batch.PageCount = 0
+			case "edited observed count":
+				batch.ObservedCount++
+			case "edited reason":
+				batch.CompletionReason = d.CompletionReasonLimitReached
+			case "edited limit":
+				batch.Selection.Limit = 1
+			case "missing attachment":
+				batch.ScopeEvidence = nil
+			default:
+				edited = false
+			}
+			reads, submits := 0, 0
+			report, err := Execute(t.Context(), batch, "tenant", config.BackoffConfig{}, ExecutionPorts{
+				Get: func(_ context.Context, key string, _ ...services.CallOption) (d.Job, error) {
+					reads++
+					require.Equal(t, "1", key)
+					current := d.Job{Key: "1", ProcessInstanceKey: "31", State: "CREATED", Type: "cleanup", TenantId: "tenant"}
+					switch name {
+					case "different owner":
+						current.ProcessInstanceKey = "32"
+					case "different tenant":
+						current.TenantId = "other"
+					case "different job predicate":
+						current.Type = "other"
+					}
+					return current, nil
+				},
+				Submit: func(context.Context, d.Job, d.CompletionPayload) (d.CompletionSubmission, error) {
+					submits++
+					return d.CompletionSubmission{Status: d.CompletionSubmissionAccepted}, nil
+				},
+			}, 1)
+			switch {
+			case edited:
+				require.ErrorIs(t, err, d.ErrValidation)
+				require.Zero(t, reads)
+				require.Zero(t, submits)
+			case name == "approved":
+				require.NoError(t, err)
+				require.Equal(t, 1, report.Counts.Accepted)
+				require.Equal(t, 1, reads)
+				require.Equal(t, 1, submits)
+			default:
+				require.ErrorIs(t, err, d.ErrPrecondition)
+				require.Equal(t, d.CompletionOutcomeScopeChanged, report.Outcomes[0].Reason)
+				require.Equal(t, 1, reads)
+				require.Zero(t, submits)
+			}
+		})
+	}
+}

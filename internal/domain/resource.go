@@ -20,4 +20,6 @@ type ResourceDeleteResponse struct {
 	BatchOperationKey string
 	BatchState        string
 	DeleteHistory     bool
+	// ConfirmationFailed distinguishes a failed follow-up from accepted deletion.
+	ConfirmationFailed bool `json:"-"`
 }

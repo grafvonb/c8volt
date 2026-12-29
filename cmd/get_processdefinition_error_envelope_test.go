@@ -466,3 +466,72 @@ func requireProcessDefinitionErrorDiagnostic(t *testing.T, diagnostics, format, 
 	}
 	require.Equal(t, []string{message}, messages)
 }
+
+// TestOperationalErrorXML locks safe failures and configured logger routing through command execution.
+func TestOperationalErrorXML(t *testing.T) {
+	runOperationalErrorMatrix(t, false)
+}
+
+// TestOperationalErrorXMLControls keeps cancellation, pacing, unknown failures,
+// stdout write failures, successful XML and format guards on their existing paths.
+func TestOperationalErrorXMLControls(t *testing.T) {
+	isolateRequestRateEnvironment(t)
+	for _, tc := range []struct {
+		scenario, message, counts string
+		exit                      int
+	}{
+		{"xml-cancel", "get process definition xml: local precondition", "1 0", exitcode.Error},
+		{"xml-rate", "get process definition xml: local precondition; request not sent: request-rate wait (other attempts may have been submitted)", "0 0", exitcode.Error},
+		{"xml-unknown", "get process definition xml: internal", "1 0", exitcode.Error},
+		{"xml-writer", "internal error: error writing process definition xml: io: read/write on closed pipe", "1 0", exitcode.Error},
+		{"xml-success", "", "1 0", exitcode.OK},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			stdout, stderr, diagnostics, counts := runOperationalErrorInvocation(t, tc.scenario, "json", "error", "inherited", false, []string{"get", "pd", "--key", "8675309", "--xml"}, tc.exit)
+			require.Empty(t, stderr)
+			require.Equal(t, tc.counts, counts)
+			if tc.scenario == "xml-success" {
+				require.Equal(t, operationalXML, stdout)
+				require.Empty(t, diagnostics)
+			} else {
+				require.Empty(t, stdout)
+				requireProcessDefinitionErrorDiagnostic(t, diagnostics, "json", tc.message)
+			}
+		})
+	}
+	for _, mode := range []string{"--json", "--keys-only"} {
+		t.Run(mode, func(t *testing.T) {
+			stdout, stderr, diagnostics, counts := runOperationalErrorInvocation(t, "xml", "plain", "error", "inherited", false, []string{"get", "pd", "--key", "8675309", "--xml", mode}, exitcode.InvalidArgs)
+			require.Empty(t, stderr)
+			require.Equal(t, "0 0", counts)
+			message := "invalid input: forbidden flag combination: xml output only supports --key; incompatible with " + mode
+			if mode == "--json" {
+				assertCommandErrorEnvelope(t, stdout, diagnostics, commandErrorEnvelopeExpectation{Outcome: "invalid", Class: "invalid_input", Command: "get process-definition", Message: message})
+			} else {
+				require.Empty(t, stdout)
+				requireProcessDefinitionErrorDiagnostic(t, diagnostics, "plain", message)
+			}
+		})
+	}
+}
+
+// TestOperationalErrorXMLRepeatedFailures preserves the four read attempts while
+// repeated seeded backend details stay out of both ordinary and verbose records.
+func TestOperationalErrorXMLRepeatedFailures(t *testing.T) {
+	isolateRequestRateEnvironment(t)
+	for _, mode := range []string{"normal", "verbose"} {
+		t.Run(mode, func(t *testing.T) {
+			args := []string{"get", "pd", "--key", "8675309", "--xml"}
+			if mode == "verbose" {
+				args = append(args, "--verbose")
+			}
+			stdout, stderr, diagnostics, counts := runOperationalErrorInvocation(t, "xml-repeated", "json", "info", "logger", false, args, exitcode.Unavailable)
+			require.Empty(t, stdout+stderr)
+			require.Equal(t, "4 0", counts)
+			requireProcessDefinitionErrorDiagnostic(t, diagnostics, "json", "get process definition xml: gateway HTTP 503: service error; check service health and proxy logs")
+			for _, raw := range []string{"POST", "GET", "operational-gateway.invalid", "xml-body-private", "body-private.invalid", "backend-key-private", "xml-token-private"} {
+				require.NotContains(t, stdout+stderr+diagnostics, raw)
+			}
+		})
+	}
+}

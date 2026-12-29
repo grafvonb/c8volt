@@ -178,3 +178,48 @@ func TestBulkCompletionFacadeExecution(t *testing.T) {
 	require.ErrorIs(t, err, ferrors.ErrInvalidInput)
 	require.Equal(t, CompletionBatchPreparationFailed, report.Status)
 }
+
+// TestJobProcessScopeCompletionAttachment checks facade copying and invocation-local JSON behavior.
+func TestJobProcessScopeCompletionAttachment(t *testing.T) {
+	request := CompletionRequest{Selection: CompletionSelection{Mode: CompletionSelectionSearch,
+		InputForm: CompletionInputFilters, ProcessScope: &ProcessScopeRequest{Keys: []string{"31", "32"}}}}
+	var serviceBatch d.PreparedCompletionBatch
+	calls := 0
+	api := New(fakeJobService{
+		prepare: func(_ context.Context, r d.CompletionRequest, _ ...services.CallOption) (d.PreparedCompletionBatch, error) {
+			serviceBatch = d.PreparedCompletionBatch{Selection: r.Selection,
+				Candidates: []d.CompletionCandidate{{Key: "1", ProcessInstanceKey: "31"}}, Status: d.CompletionPreparationComplete,
+				CompletionReason: d.CompletionReasonExhausted, PageCount: 1, ObservedCount: 1}
+			scope := &d.CompiledJobScope{Request: r.Selection.ProcessScope, Strategy: d.JobScopeNative, InstanceKeys: []string{"31", "32"}}
+			serviceBatch.ScopeEvidence = d.NewJobCompletionScopeEvidence(scope, serviceBatch, map[string]d.JobCompletionScopeFacts{
+				"1": {Owner: "31", DefinitionID: new("internal-only")},
+			})
+			return serviceBatch, nil
+		},
+		execute: func(_ context.Context, b d.PreparedCompletionBatch, _ int, _ ...services.CallOption) (d.CompletionBatchReport, error) {
+			calls++
+			if !b.ScopeEvidence.MatchesBatch(b) {
+				return d.CompletionBatchReport{}, d.ErrValidation
+			}
+			require.NotSame(t, serviceBatch.ScopeEvidence, b.ScopeEvidence)
+			require.Equal(t, []string{"31", "32"}, b.ScopeEvidence.Scope().InstanceKeys)
+			return d.CompletionBatchReport{}, nil
+		},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	batch, err := api.PrepareJobCompletionBatch(t.Context(), request)
+	require.NoError(t, err)
+	request.Selection.ProcessScope.Keys[0] = "99"
+	serviceBatch.Selection.ProcessScope.Keys[0] = "98"
+	serviceBatch.Candidates[0].ProcessInstanceKey = "97"
+	_, err = api.ExecuteJobCompletionBatch(t.Context(), batch, 1)
+	require.NoError(t, err)
+	raw, err := json.Marshal(batch)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "internal-only")
+	require.NotContains(t, string(raw), "instanceKeys")
+	require.Contains(t, string(raw), `"processScope":{"keys":["31","32"]}`)
+	require.NoError(t, json.Unmarshal(raw, &batch))
+	_, err = api.ExecuteJobCompletionBatch(t.Context(), batch, 1)
+	require.ErrorIs(t, err, ferrors.ErrInvalidInput)
+	require.Equal(t, 2, calls)
+}

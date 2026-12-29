@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/grafvonb/c8volt/consts"
@@ -16,9 +15,9 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/httpc"
+	"github.com/grafvonb/c8volt/internal/services/incident/searchpaging"
 	"github.com/grafvonb/c8volt/internal/services/incident/waiter"
 	"github.com/grafvonb/c8volt/internal/services/incidentfilter"
-	"github.com/grafvonb/c8volt/internal/services/processinstance/searchpaging"
 	"github.com/grafvonb/c8volt/toolx"
 )
 
@@ -395,79 +394,31 @@ func newIncidentSearchErrorTypeFilter(errorType string) (*camundav810.IncidentEr
 	return newIncidentErrorTypeEqFilterPtr(camundav810.IncidentErrorTypeEnum(normalized))
 }
 
-// searchProcessInstanceIncidentsPages exhausts scoped reads, rejecting malformed or cyclic continuation before planning can succeed.
+// searchProcessInstanceIncidentsPages requires wire totals and preserves earlier
+// incident observations when the shared paging guards cannot prove exhaustion.
 func (s *Service) searchProcessInstanceIncidentsPages(ctx context.Context, key string, filter *camundav810.IncidentFilter, errorMessage string) ([]d.ProcessInstanceIncidentDetail, error) {
-	req := d.ProcessInstancePageRequest{Size: 1000}
-	var out []d.ProcessInstanceIncidentDetail
-	seenCursors, seenPages, seenKeys := map[string]struct{}{}, map[string]bool{}, map[string]bool{}
-	for {
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
-		page := newIncidentSearchQueryPageRequest(d.IncidentPageRequest{From: req.From, Size: req.Size, After: req.After})
+	return searchpaging.SearchInstanceWithPartialResults(ctx, func(req d.IncidentPageRequest) (searchpaging.InstancePage, error) {
+		page := newIncidentSearchQueryPageRequest(req)
 		resp, err := s.cc.SearchProcessInstanceIncidentsWithResponse(ctx, key, camundav810.SearchProcessInstanceIncidentsJSONRequestBody{Page: &page, Filter: filter})
 		if err != nil {
-			return out, err
+			return searchpaging.InstancePage{}, err
 		}
 		payload, err := common.RequirePayload(resp.HTTPResponse, resp.Body, resp.JSON200)
 		if err != nil {
-			return out, err
+			return searchpaging.InstancePage{}, err
 		}
-		raw := toolx.MapSlice(payload.Items, fromIncidentResult)
-		// Shared paging guards use only identities and continuation facts. This local
-		// projection never becomes a process observation or escapes into the plan.
-		metadata := d.ProcessInstancePage{
-			Request:       req,
-			EndCursor:     toolx.Deref(payload.Page.EndCursor, ""),
-			OverflowState: d.ProcessInstanceOverflowStateNoMore,
-			ReportedTotal: &d.ProcessInstanceReportedTotal{
-				Count: payload.Page.TotalItems,
-				Kind:  d.ProcessInstanceReportedTotalKindExact,
-			},
+		if !common.SearchPageTotalKnown(resp.Body) {
+			return searchpaging.InstancePage{}, fmt.Errorf("%w: missing process-instance incident search total", d.ErrMalformedResponse)
 		}
-		if payload.Page.HasMoreTotalItems {
-			metadata.OverflowState = d.ProcessInstanceOverflowStateIndeterminate
-			metadata.ReportedTotal.Kind = d.ProcessInstanceReportedTotalKindLowerBound
-		} else if payload.Page.TotalItems > int64(req.From)+int64(len(raw)) {
-			metadata.OverflowState = d.ProcessInstanceOverflowStateHasMore
-		}
-		var signature strings.Builder
-		for _, item := range raw {
-			if item.IncidentKey == "" {
-				return out, fmt.Errorf("%w: incident without key", d.ErrMalformedResponse)
-			}
-			metadata.Items = append(metadata.Items, d.ProcessInstance{Key: item.IncidentKey})
-			fmt.Fprintf(&signature, "%d:%s;", len(item.IncidentKey), item.IncidentKey)
-		}
-		if err := searchpaging.ValidatePage(metadata); err != nil {
-			return out, err
-		}
-		for _, item := range raw {
-			if !seenKeys[item.IncidentKey] {
-				seenKeys[item.IncidentKey] = true
-				if incidentfilter.ErrorMessageContains(errorMessage, item.ErrorMessage) {
-					out = append(out, item)
-				}
-			}
-		}
-		exhausted, err := searchpaging.Exhausted(metadata, int64(len(seenKeys)))
-		if err != nil {
-			return out, err
-		}
-		if exhausted {
-			return out, ctx.Err()
-		}
-		if metadata.EndCursor == "" && len(raw) > 0 {
-			if seenPages[signature.String()] {
-				return out, fmt.Errorf("%w: incident page did not advance", d.ErrMalformedResponse)
-			}
-			seenPages[signature.String()] = true
-		}
-		req, err = searchpaging.Advance(req, metadata.EndCursor, len(raw), seenCursors)
-		if err != nil {
-			return out, err
-		}
-	}
+		return searchpaging.InstancePage{
+			Items:     toolx.MapSlice(payload.Items, fromIncidentResult),
+			Total:     payload.Page.TotalItems,
+			Capped:    payload.Page.HasMoreTotalItems,
+			EndCursor: toolx.Deref(payload.Page.EndCursor, ""),
+		}, nil
+	}, func(item d.ProcessInstanceIncidentDetail) bool {
+		return incidentfilter.ErrorMessageContains(errorMessage, item.ErrorMessage)
+	})
 }
 
 func incidentSearchOverflowState(page camundav810.SearchQueryPageResponse, req d.IncidentPageRequest, itemCount int) d.ProcessInstanceOverflowState {

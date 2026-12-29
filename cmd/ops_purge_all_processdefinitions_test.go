@@ -158,6 +158,24 @@ func TestOpsPurgeAllProcessDefinitionsHelpDocumentsCommandShape(t *testing.T) {
 	assertCommandHelpOutput(t, []string{"ops", "purge", "all-process-definitions"}, []string{"Unfinished instances block deletion", "--force", "--dry-run", "--report-file"}, nil)
 }
 
+// TestPurgeSkipListenersHelpAndValidation covers aliases and the local force dependency
+// without supplying a usable client configuration.
+func TestPurgeSkipListenersHelpAndValidation(t *testing.T) {
+	for _, alias := range []string{"all-pds", "apd"} {
+		assertCommandHelpOutput(t, []string{"ops", "purge", alias}, []string{
+			"--skip-listeners", "CANCELING", "TASK_LISTENER", "skipping their handlers",
+			"complete scoped listener search", "--no-wait skips deletion confirmation only",
+			"C89_SimpleUserTaskWithCancelingLsnr --force --skip-listeners --dry-run",
+		}, nil)
+	}
+	for _, mode := range []string{"--dry-run", "--auto-confirm", "--automation"} {
+		output, err := executeOpsPurgeAllProcessDefinitionsExpectError(t, "--skip-listeners", mode)
+		require.Error(t, err)
+		require.Contains(t, output, "invalid input: missing dependent flags")
+		require.Contains(t, output, "--skip-listeners requires --force")
+	}
+}
+
 // TestOpsPurgeAllProcessDefinitionsRejectsDisplayOnlyPDFlags keeps get-pd display flags out of the purge surface.
 func TestOpsPurgeAllProcessDefinitionsRejectsDisplayOnlyPDFlags(t *testing.T) {
 	tests := []struct {
@@ -589,7 +607,7 @@ func TestOpsPurgeAllProcessDefinitionsVerboseDiscoveryProgress(t *testing.T) {
 	require.Empty(t, deleted.Snapshot())
 
 	require.Equal(t, 2, countProcessDefinitionSearchRequests(requests.Snapshot()))
-	require.Contains(t, stderr, "process-definition purge scope: all-process-definitions purge matched at least 2 process definitions; page size: 1; discovery pages: at least 2")
+	require.Contains(t, stderr, "process-definition purge scope: matched at least 2 process definitions; page size: 1; discovery pages: at least 2")
 	require.Contains(t, stderr, "discovering process definitions, page 1/~2, 1 seen")
 	require.Contains(t, stderr, "discovering process definitions, page 2/2, 2 seen")
 	require.NotContains(t, stdout, "process-definition purge scope:")
@@ -1342,7 +1360,8 @@ func TestOpsPurgeAllProcessDefinitionsAcceptsFullHistoryCapabilityVersionsBefore
 	}
 }
 
-// TestOpsPurgeAllProcessDefinitionsCommandHelper runs all-process-definitions purge command subprocess cases.
+// TestOpsPurgeAllProcessDefinitionsCommandHelper executes the command only in a
+// test subprocess, optionally with an isolated cancellation deadline.
 func TestOpsPurgeAllProcessDefinitionsCommandHelper(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
@@ -1385,7 +1404,26 @@ func TestOpsPurgeAllProcessDefinitionsCommandHelper(t *testing.T) {
 	root.SetArgs(append([]string{"--config", os.Getenv("C8VOLT_TEST_CONFIG")}, args...))
 	root.SetOut(os.Stdout)
 	root.SetErr(errWriter)
-	if err := root.Execute(); err != nil {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if value := os.Getenv("C8VOLT_TEST_ALL_PD_PURGE_DEADLINE"); value != "" {
+		timeout, err := time.ParseDuration(value)
+		require.NoError(t, err)
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, timeout)
+		defer stop()
+	}
+	if url := os.Getenv("C8VOLT_TEST_ALL_PD_PURGE_INTERRUPT_URL"); url != "" {
+		go func() {
+			client := &http.Client{Timeout: 15 * time.Second}
+			resp, err := client.Get(url)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			cancel()
+		}()
+	}
+	if err := root.ExecuteContext(ctx); err != nil {
 		handleBootstrapError(root, err)
 	}
 	os.Exit(0)
@@ -1552,6 +1590,7 @@ func resetOpsPurgeAllProcessDefinitionsFlagState() {
 	flagOpsPurgeAllPDLatest = false
 	flagOpsPurgeAllPDBatchSize = consts.MaxPISearchSize
 	flagOpsPurgeAllPDLimit = 0
+	flagOpsPurgeAllPDSkipListeners = false
 	flagOpsPurgeAllPDReportFile = ""
 	flagOpsPurgeAllPDReportFormat = ""
 	flagDryRun = false
@@ -1768,6 +1807,15 @@ func newOpsPurgeAllProcessDefinitionsNestedServer(t *testing.T, version string, 
 			payload := string(body)
 			requests.Append(r.Method + " " + r.URL.Path + " " + payload)
 			_, _ = w.Write([]byte(opsAllProcessDefinitionsPurgeNestedProcessInstanceSearchResponse(state, payload)))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/jobs/search":
+			var body struct {
+				Filter map[string]any `json:"filter"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.Equal(t, "TASK_LISTENER", body.Filter["kind"])
+			require.Equal(t, "CANCELING", body.Filter["listenerEventType"])
+			require.Contains(t, body.Filter, "processInstanceKey")
+			_, _ = w.Write([]byte(`{"items":[],"page":{"totalItems":0}}`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v2/process-instances/"):
 			key := strings.TrimPrefix(r.URL.Path, "/v2/process-instances/")
 			requests.Append(r.Method + " " + r.URL.Path)

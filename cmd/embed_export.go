@@ -13,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/grafvonb/c8volt/c8volt/ferrors"
+	"github.com/grafvonb/c8volt/config"
 	"github.com/grafvonb/c8volt/embedded"
+	"github.com/grafvonb/c8volt/toolx/logging"
 	"github.com/spf13/cobra"
 )
 
@@ -27,16 +29,19 @@ var embedExportCmd = &cobra.Command{
 	Use:   "export",
 	Short: "Export bundled BPMN fixtures to local files",
 	Long: "Export bundled BPMN fixtures to local files.\n\n" +
-		"Use --all for the configured Camunda version, or repeat --file with exact names or quoted globs.",
+		"Use --all for the configured Camunda version, or repeat --file with exact names or quoted globs.\n" +
+		"Runs locally without authentication or a gateway connection; remote-only settings are ignored.\n" +
+		"Configuration must still be readable, with a valid profile, Camunda version, and logging settings.",
 	Example: `  c8volt embed export --all --out ./fixtures
   c8volt embed export --file 'processdefinitions/C810_*.bpmn' --out ./fixtures
   c8volt embed export --file processdefinitions/<embedded-process>.bpmn --out ./fixtures`,
 	Aliases:    []string{"exp", "extract"},
 	SuggestFor: []string{"exprot", "exrpot", "exract", "extrat"},
 	Run: func(cmd *cobra.Command, args []string) {
-		_, log, cfg, err := NewCli(cmd)
+		log, _ := logging.FromContext(cmd.Context())
+		cfg, err := config.FromContext(cmd.Context())
 		if err != nil {
-			handleNewCliError(cmd, log, cfg, err)
+			handleBootstrapError(cmd, err)
 		}
 		all, err := embedded.List()
 		if err != nil {

@@ -5,7 +5,6 @@ package cmd
 
 import (
 	"bufio"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -62,17 +61,39 @@ func parseUpdateJobBatchRequest(cmd *cobra.Command, explicit *job.CompletionSele
 // letting search controls silently truncate explicit inputs.
 func parseUpdateJobSearchSelection(cmd *cobra.Command) (job.CompletionSelection, error) {
 	fs := cmd.Flags()
-	value := func(name string) string { v, _ := fs.GetString(name); return strings.TrimSpace(v) }
-	filter := job.CompletionFilter{State: value("state"), Type: value("type"), ProcessInstanceKey: value("pi-key"), ElementInstanceKey: value("element-instance-key"), ElementId: value("element-id"), Worker: value("worker"), Kind: value("kind"), ListenerEventType: value("listener-event-type")}
+	scopeFlags := jobProcessScopeFlags{flags: fs}
+	scope, err := scopeFlags.parse(cmd)
+	if err != nil {
+		return job.CompletionSelection{}, err
+	}
+	scoped := scope != nil && len(scope.Keys) != 1
+	value := func(name string) string {
+		v, _ := fs.GetString(name)
+		if scoped {
+			return v
+		}
+		return strings.TrimSpace(v)
+	}
+	filter := job.CompletionFilter{State: value("state"), Type: value("type"), ElementInstanceKey: value("element-instance-key"), ElementId: value("element-id"), Worker: value("worker"), Kind: value("kind"), ListenerEventType: value("listener-event-type")}
 	if fs.Changed("retries") {
 		retries := flagUpdateJobRetries
 		filter.Retries = &retries
 	}
-	if filter == (job.CompletionFilter{}) {
-		return job.CompletionSelection{}, invalidFlagValuef("completion requires --key or at least one job search predicate")
+	if scope != nil && len(scope.Keys) == 1 {
+		filter.ProcessInstanceKey = scope.Keys[0]
+		scope = nil
+	}
+	if filter == (job.CompletionFilter{}) && scope == nil {
+		return job.CompletionSelection{}, invalidFlagValuef("completion requires --key or at least one job or process search predicate")
 	}
 	if err := validateJobSearchPredicates(job.SearchRequest{State: filter.State, ProcessInstanceKey: filter.ProcessInstanceKey, ElementInstanceKey: filter.ElementInstanceKey, Retries: filter.Retries, Kind: filter.Kind, ListenerEventType: filter.ListenerEventType}); err != nil {
 		return job.CompletionSelection{}, err
+	}
+	if scoped {
+		filter.ElementInstanceKey, err = canonicalScopedJobElementKey(filter.ElementInstanceKey)
+		if err != nil {
+			return job.CompletionSelection{}, err
+		}
 	}
 	filter.State = normalizedJobState(filter.State)
 	filter.Kind = normalizedJobKind(filter.Kind)
@@ -85,7 +106,7 @@ func parseUpdateJobSearchSelection(cmd *cobra.Command) (job.CompletionSelection,
 	if limit < 0 {
 		return job.CompletionSelection{}, invalidFlagValuef("--limit must be non-negative")
 	}
-	return job.CompletionSelection{Mode: job.CompletionSelectionSearch, InputForm: job.CompletionInputFilters, Filter: filter, BatchSize: size, Limit: limit}, nil
+	return job.CompletionSelection{Mode: job.CompletionSelectionSearch, InputForm: job.CompletionInputFilters, ProcessScope: scope, Filter: filter, BatchSize: size, Limit: limit}, nil
 }
 
 // parseUpdateJobExplicitSelection reads and validates all input before preparation.
@@ -164,11 +185,12 @@ func jobCompletionPreparationReport(batch job.PreparedCompletionBatch, status jo
 	return job.CompletionBatchReport{RequestedBusinessID: toolx.CopyPtr(batch.SetBusinessID), Status: status, Selection: batch.Selection, DiscoveryTenant: batch.DiscoveryTenant, TenantIDs: batch.TenantIDs, CompletionReason: batch.CompletionReason, PageCount: batch.PageCount, ObservedCount: batch.ObservedCount, Limited: batch.Limited, Counts: job.CompletionCounts{Selected: len(batch.Candidates)}, Candidates: batch.Candidates}
 }
 
-// finishUpdateJobBatch renders the partial payload before logging one compact
-// human failure, retaining the original error for classification and exit.
+// finishUpdateJobBatch attempts the result once and preserves the operation
+// error for exit classification even when writing its report fails.
 func finishUpdateJobBatch(cmd *cobra.Command, report job.CompletionBatchReport, runErr error) error {
 	if err := jobCompletionBatchView(cmd, report, runErr); err != nil {
-		return fmt.Errorf("render job completion result: %w", err)
+		log, _ := bootstrapFailureContext(cmd)
+		return mutationResultWriteError(log, runErr, err, "job completion")
 	}
 	if runErr != nil && pickMode() != RenderModeJSON {
 		log, _ := bootstrapFailureContext(cmd)

@@ -171,6 +171,9 @@ func opsPreflightSelectorRedundant(label string, selector string) bool {
 	if label == "" || selector == "" {
 		return false
 	}
+	if label == "processdefinitionpurge" && selector == "allprocessdefinitionspurge" {
+		return true
+	}
 	return label == selector ||
 		strings.Contains(selector, label) ||
 		strings.Contains(label, selector)

@@ -12,6 +12,7 @@ import (
 
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	pitraversal "github.com/grafvonb/c8volt/internal/services/processinstance/traversal"
 	"github.com/grafvonb/c8volt/toolx"
 	"github.com/grafvonb/c8volt/typex"
 )
@@ -38,18 +39,13 @@ func PlanProcessInstanceSelectedMutation(ctx context.Context, api API, incAPI Se
 		return plan, nil
 	}
 	expansionOpts := append(slices.Clone(opts), services.WithIgnoreTenant())
-	expansion, families, err := dryRunCancelOrDeletePlan(ctx, api, selection.Keys, request.Workers, expansionOpts...)
+	expansion, _, families, err := dryRunCancelOrDeletePlan(ctx, api, selection.Keys, request.Workers, expansionOpts...)
 	plan.Expansion = expansion
-	for _, family := range families {
-		frozen := d.ProcessInstanceMutationFamily{RootKey: family.RootKey, Keys: slices.Clone(family.Keys)}
-		for _, key := range family.Keys {
-			item := family.Chain[key]
-			item.BusinessId = toolx.CopyPtr(item.BusinessId)
-			item.Variables = copyProcessInstanceVariableMap(item.Variables)
-			frozen.Items = append(frozen.Items, item)
-		}
-		plan.Families = append(plan.Families, frozen)
-	}
+	plan.Families = freezeProcessInstanceMutationFamilies(families, func(item d.ProcessInstance) d.ProcessInstance {
+		item.BusinessId = toolx.CopyPtr(item.BusinessId)
+		item.Variables = copyProcessInstanceVariableMap(item.Variables)
+		return item
+	})
 	if err != nil {
 		return plan, err
 	}
@@ -58,6 +54,19 @@ func PlanProcessInstanceSelectedMutation(ctx context.Context, api API, incAPI Se
 		return plan, err
 	}
 	return plan, nil
+}
+
+// freezeProcessInstanceMutationFamilies preserves parent-first membership for selected mutations.
+func freezeProcessInstanceMutationFamilies(results []pitraversal.Result, snapshot func(d.ProcessInstance) d.ProcessInstance) []d.ProcessInstanceMutationFamily {
+	var families []d.ProcessInstanceMutationFamily
+	for _, result := range results {
+		frozen := d.ProcessInstanceMutationFamily{RootKey: result.RootKey, Keys: slices.Clone(result.Keys)}
+		for _, key := range result.Keys {
+			frozen.Items = append(frozen.Items, snapshot(result.Chain[key]))
+		}
+		families = append(families, frozen)
+	}
+	return families
 }
 
 // ExecuteProcessInstanceCancellationPlan validates received evidence before even an empty return,

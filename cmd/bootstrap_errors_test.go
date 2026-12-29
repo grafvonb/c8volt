@@ -4,9 +4,12 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +22,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services/httpc"
 	"github.com/grafvonb/c8volt/testx"
 	"github.com/grafvonb/c8volt/toolx"
+	"github.com/grafvonb/c8volt/toolx/logging"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -445,4 +449,174 @@ func TestBootstrapMigrationConfigurationOverrides(t *testing.T) {
 	require.Equal(t, "10s", cfg.HTTP.Timeout)
 	require.Equal(t, 1.5, cfg.HTTP.RequestRate)
 	require.False(t, root.PersistentFlags().Changed("camunda-version"))
+}
+
+// TestOperationalErrorBootstrap locks safe failures and configured logger routing through command execution.
+func TestOperationalErrorBootstrap(t *testing.T) {
+	runOperationalErrorMatrix(t, true)
+}
+
+// TestOperationalErrorBootstrapEvidence preserves original authentication evidence
+// and exit suppression in one envelope while human fallback/cancellation stay bounded.
+func TestOperationalErrorBootstrapEvidence(t *testing.T) {
+	isolateRequestRateEnvironment(t)
+	for _, quiet := range []bool{false, true} {
+		for _, suppress := range []bool{false, true} {
+			args := []string{"get", "pd", "--json"}
+			if quiet {
+				args = append(args, "--quiet")
+			}
+			wantExit := exitcode.Error
+			if suppress {
+				wantExit = 0
+			}
+			stdout, stderr, diagnostics, counts := runOperationalErrorInvocation(t, "cookie", "json", "info", "configured", suppress, args, wantExit)
+			require.Empty(t, stderr+diagnostics)
+			require.Equal(t, "1 0", counts)
+			decoder := json.NewDecoder(strings.NewReader(stdout))
+			var result ResultEnvelope[any]
+			require.NoError(t, decoder.Decode(&result))
+			require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
+			require.Equal(t, OutcomeFailed, result.Outcome)
+			require.Equal(t, "internal", result.Class)
+			require.Equal(t, "get process-definition", result.Command)
+			require.Nil(t, result.Payload)
+			require.Nil(t, result.TenantContext)
+			require.Equal(t, "internal", result.Detail.Class)
+			require.Contains(t, result.Detail.Message, "initialize authenticator: login request: Post")
+			require.Contains(t, result.Detail.Message, "password=private+pass%26word%2F379")
+			require.Contains(t, result.Detail.Message, "username=operator%2Bprivate%40example.invalid")
+		}
+	}
+	for _, tc := range []struct{ scenario, message, counts string }{
+		{"cookie-unknown", "authentication failed; check the authentication configuration; use --debug for diagnostic details", "1 0"},
+		{"cookie-cancel", "local precondition", "1 0"},
+		{"cookie-status", "authentication service HTTP 401: authentication rejected; check the selected profile and credentials", "1 0"},
+		{"cookie-rate", "local precondition; request not sent: request-rate wait (other attempts may have been submitted)", "0 0"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			stdout, stderr, diagnostics, counts := runOperationalErrorInvocation(t, tc.scenario, "json", "error", "inherited", false, []string{"get", "pd"}, exitcode.Error)
+			require.Empty(t, stdout+stderr)
+			require.Equal(t, tc.counts, counts)
+			requireProcessDefinitionErrorDiagnostic(t, diagnostics, "json", "initialize authenticator: "+tc.message)
+		})
+	}
+}
+
+// TestOperationalErrorBootstrapPreparedContext verifies failed eager startup leaves
+// the selected leaf's current logger/config/activity/provenance available on repeated calls.
+func TestOperationalErrorBootstrapPreparedContext(t *testing.T) {
+	isolateRequestRateEnvironment(t)
+	root := Root()
+	originalContext, originalTransport := getProcessDefinitionCmd.Context(), http.DefaultTransport
+	getProcessDefinitionCmd.SetContext(context.Background())
+	t.Cleanup(func() {
+		http.DefaultTransport = originalTransport
+		getProcessDefinitionCmd.SetContext(originalContext)
+		getProcessDefinitionCmd.SetErr(nil)
+		resetCommandTreeFlags(root)
+		resetGetProcessDefinitionCommandGlobals()
+	})
+	fake := &operationalErrorTransport{scenario: "cookie", countsPath: filepath.Join(t.TempDir(), "counts")}
+	http.DefaultTransport = fake
+	var previous *bytes.Buffer
+	for _, format := range []string{"plain", "json"} {
+		resetCommandTreeFlags(root)
+		resetGetProcessDefinitionCommandGlobals()
+		cfgPath := writeRawTestConfig(t, `app: {camunda_version: "8.10", tenant: tenant-before-override, no_err_codes: true}
+auth: {mode: cookie, cookie: {base_url: "http://operational-auth.invalid", username: "operator+private@example.invalid", password: "private pass&word/379"}}
+apis: {camunda_api: {base_url: "http://operational-gateway.invalid"}}
+log: {level: error, format: `+format+`}
+`)
+		stdout, inherited, selected := &bytes.Buffer{}, &bytes.Buffer{}, &bytes.Buffer{}
+		root.SetOut(stdout)
+		root.SetErr(inherited)
+		getProcessDefinitionCmd.SetErr(selected)
+		args := []string{"--config", cfgPath, "get", "pd"}
+		if format == "plain" {
+			args = append(args, "--all-tenants")
+		}
+		leaf, err := executeCommandWithMigrationContext(root, args)
+		require.Error(t, err)
+		require.Same(t, getProcessDefinitionCmd, leaf)
+		log, noErrCodes := bootstrapFailureContext(leaf)
+		require.True(t, noErrCodes)
+		cfg, cfgErr := config.FromContext(leaf.Context())
+		require.NoError(t, cfgErr)
+		require.Equal(t, format, cfg.Log.Format)
+		if format == "plain" {
+			require.Empty(t, cfg.App.Tenant)
+			require.Equal(t, "tenant-before-override", tenantOverrideProvenanceFromCommand(leaf).ConfiguredTenantID)
+		} else {
+			require.Equal(t, "tenant-before-override", cfg.App.Tenant)
+			require.Equal(t, tenantOverrideProvenance{}, tenantOverrideProvenanceFromCommand(leaf))
+		}
+		require.NotNil(t, logging.ActivityFromContext(leaf.Context()))
+		_, httpErr := httpc.FromContext(leaf.Context())
+		require.Error(t, httpErr)
+		priorLength := 0
+		if previous != nil {
+			priorLength = previous.Len()
+		}
+		log.Error("prepared context")
+		requireProcessDefinitionErrorDiagnostic(t, selected.String(), format, "prepared context")
+		require.Empty(t, stdout.String()+inherited.String())
+		if previous != nil {
+			require.Equal(t, priorLength, previous.Len())
+		}
+		previous = selected
+	}
+	resetCommandTreeFlags(root)
+	resetGetProcessDefinitionCommandGlobals()
+	localConfig := writeRawTestConfig(t, "log: {format: json, level: error}\n")
+	leaf, migrationErr := executeCommandWithMigrationContext(root, []string{"get", "pd", "--stat", "--config", localConfig, "--json"})
+	require.Same(t, getProcessDefinitionCmd, leaf)
+	var migration *migrationReportingError
+	require.ErrorAs(t, migrationErr, &migration)
+	require.Equal(t, RenderModeJSON, migration.mode)
+	require.False(t, migration.noErrCodes, "a parser failure must not reuse prior exit suppression")
+	require.Contains(t, migration.cause.Error(), "--with-stats")
+	require.Equal(t, 2, fake.intended)
+	require.Zero(t, fake.unexpected)
+}
+
+// TestOperationalErrorBootstrapLocalValidation preserves useful local validation
+// detail on the configured logger before any authenticator or API is constructed.
+func TestOperationalErrorBootstrapLocalValidation(t *testing.T) {
+	isolateRequestRateEnvironment(t)
+	for _, format := range []string{"plain", "json"} {
+		for _, route := range []string{"configured", "inherited", "logger"} {
+			t.Run(format+"/"+route, func(t *testing.T) {
+				stdout, stderr, diagnostics, counts := runOperationalErrorInvocation(t, "local", format, "error", route, true, []string{"get", "pd"}, 0)
+				require.Empty(t, stdout+stderr)
+				require.Equal(t, "0 0", counts)
+				requireProcessDefinitionErrorDiagnostic(t, diagnostics, format, "local precondition failed: configuration is invalid:\n- auth.oauth2.client_secret: client_secret is required")
+			})
+		}
+	}
+}
+
+// TestBootstrapMigrationLocalEmbed keeps the canonical local projection during
+// early legacy-flag rejection, including profile exit policy and JSON reporting.
+func TestBootstrapMigrationLocalEmbed(t *testing.T) {
+	isolateRequestRateEnvironment(t)
+	for _, format := range []string{"plain", "json"} {
+		content := "http: {request_rate: broken}\nactive_profile: dev\nprofiles: {dev: {app: {no_err_codes: true}, http: {timeout: []}}}\nlog: {format: " + format + "}\n"
+		out, stderr, logs := runLocalEmbedInvocation(t, content, []string{"embed", "ls", "--details"}, "configured", 0)
+		require.Empty(t, out+stderr)
+		require.Equal(t, [][2]string{{"ERROR", "invalid input: --details was removed; use --with-paths"}}, localEmbedDiagnosticRecords(t, logs, format))
+		out, stderr, logs = runLocalEmbedInvocation(t, content, []string{"embed", "ls", "--details", "--json", "--quiet"}, "configured", 0)
+		require.Empty(t, stderr+logs)
+		var envelope struct {
+			Outcome, Class, Command string
+			Detail                  struct{ Message string }
+		}
+		decoder := json.NewDecoder(strings.NewReader(out))
+		require.NoError(t, decoder.Decode(&envelope))
+		require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
+		require.Equal(t, "invalid", envelope.Outcome)
+		require.Equal(t, "invalid_input", envelope.Class)
+		require.Equal(t, "embed list", envelope.Command)
+		require.Equal(t, "invalid input: --details was removed; use --with-paths", envelope.Detail.Message)
+	}
 }

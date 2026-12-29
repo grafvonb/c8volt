@@ -277,6 +277,10 @@ type ProcessInstanceSearchRequest struct {
 	DirectIncidentIndex  bool
 	DirectIncidentFilter IncidentFilter
 	ReportedTotalAllowed bool
+	// DiscoveryTenant excludes conflicting tenant observations before local predicates run.
+	DiscoveryTenant string
+	// RequireExplicitContinuation bars inferred exhaustion and guessed offsets for dependent selection.
+	RequireExplicitContinuation bool
 }
 
 // ProcessInstanceSearchPageStep carries one selected page plus service-owned
@@ -362,10 +366,13 @@ type ProcessInstanceSearchTotalStep struct {
 // owning traversal, local filtering, or exact-total decisions.
 type ProcessInstanceSearchTotalVisitor func(ProcessInstanceSearchTotalStep) error
 
+// CancelResponse separates approved-root request attempts from synthetic precheck success.
 type CancelResponse struct {
-	Ok         bool
-	StatusCode int
-	Status     string
+	// PostAttempted is populated for approved purge roots, even if the request fails.
+	PostAttempted bool
+	Ok            bool
+	StatusCode    int
+	Status        string
 }
 
 // DeleteResponse preserves submission evidence separately from confirmed deletion.

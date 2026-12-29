@@ -16,23 +16,25 @@ const (
 
 // Job retains the backend observation, including its independently optional business identity.
 type Job struct {
-	BusinessId         *string    `json:"businessId,omitempty"`
-	Key                string     `json:"key,omitempty"`
-	State              string     `json:"state,omitempty"`
-	Retries            int32      `json:"retries"`
-	CreationTime       *time.Time `json:"creationTime,omitempty"`
-	EndTime            *time.Time `json:"endTime,omitempty"`
-	Deadline           *time.Time `json:"deadline,omitempty"`
-	Type               string     `json:"type,omitempty"`
-	Worker             string     `json:"worker,omitempty"`
-	Kind               string     `json:"kind,omitempty"`
-	ListenerEventType  string     `json:"listenerEventType,omitempty"`
-	ProcessInstanceKey string     `json:"processInstanceKey,omitempty"`
-	ElementInstanceKey string     `json:"elementInstanceKey,omitempty"`
-	ElementId          string     `json:"elementId,omitempty"`
-	ErrorCode          string     `json:"errorCode,omitempty"`
-	ErrorMessage       string     `json:"errorMessage,omitempty"`
-	TenantId           string     `json:"tenantId,omitempty"`
+	ProcessDefinitionId  *string    `json:"-"`
+	ProcessDefinitionKey *string    `json:"-"`
+	BusinessId           *string    `json:"businessId,omitempty"`
+	Key                  string     `json:"key,omitempty"`
+	State                string     `json:"state,omitempty"`
+	Retries              int32      `json:"retries"`
+	CreationTime         *time.Time `json:"creationTime,omitempty"`
+	EndTime              *time.Time `json:"endTime,omitempty"`
+	Deadline             *time.Time `json:"deadline,omitempty"`
+	Type                 string     `json:"type,omitempty"`
+	Worker               string     `json:"worker,omitempty"`
+	Kind                 string     `json:"kind,omitempty"`
+	ListenerEventType    string     `json:"listenerEventType,omitempty"`
+	ProcessInstanceKey   string     `json:"processInstanceKey,omitempty"`
+	ElementInstanceKey   string     `json:"elementInstanceKey,omitempty"`
+	ElementId            string     `json:"elementId,omitempty"`
+	ErrorCode            string     `json:"errorCode,omitempty"`
+	ErrorMessage         string     `json:"errorMessage,omitempty"`
+	TenantId             string     `json:"tenantId,omitempty"`
 }
 
 // RuntimeListenerJob retains the listener job observation independently of its owning process.
@@ -85,6 +87,8 @@ func IsRuntimeListenerJobKind(kind string) bool {
 
 // JobSearchQuery describes predicates and traversal controls for job discovery.
 type JobSearchQuery struct {
+	ProcessScope       *ProcessScopeRequest `json:"processScope,omitempty"`
+	CompiledScope      *CompiledJobScope    `json:"-"`
 	Key                string
 	State              string
 	Type               string
@@ -105,8 +109,9 @@ func (q JobSearchQuery) HasKey() bool {
 	return q.Key != ""
 }
 
+// HasSearchFilters reports whether predicates accompany a search.
 func (q JobSearchQuery) HasSearchFilters() bool {
-	return q.State != "" ||
+	return q.ProcessScope != nil || q.CompiledScope != nil || q.State != "" ||
 		q.Type != "" ||
 		q.ProcessInstanceKey != "" ||
 		q.ElementInstanceKey != "" ||

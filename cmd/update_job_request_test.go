@@ -649,3 +649,74 @@ func TestUpdateJobCollectionRejectsUnrelatedModes(t *testing.T) {
 		}
 	}
 }
+
+// TestJobProcessScopeUpdateValidation requires genuine predicates and rejects keyed or alternate actions.
+func TestJobProcessScopeUpdateValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		valid bool
+	}{
+		{name: "native only", flags: []string{"--complete", "-b", "order"}, valid: true},
+		{name: "singular instance key", flags: []string{"--complete", "--pi-key", "2251799813711967"}, valid: true},
+		{name: "neutral only", flags: []string{"--complete", "--pi-state", "all"}},
+		{name: "controls only", flags: []string{"--complete", "--limit", "3"}},
+		{name: "explicit job key", flags: []string{"--complete", "--key", "2251799813711967", "-b", "order"}},
+		{name: "explicit empty job key", flags: []string{"--complete", "--key", "", "-b", "order"}},
+		{name: "explicit whitespace job key", flags: []string{"--complete", "--key", " \t ", "-b", "order"}},
+		{name: "zero element-instance key", flags: []string{"--complete", "-b", "order", "--element-instance-key", "0000000000000000"}},
+		{name: "retry mutation", flags: []string{"--key", "2251799813711967", "--set-retries", "0", "-b", "order"}},
+		{name: "two instance forms", flags: []string{"--complete", "--pi-key", "2251799813711967", "--pi-state", "active"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetCommandTreeFlags(Root())
+			t.Cleanup(func() { resetCommandTreeFlags(Root()) })
+			require.NoError(t, updateJobCmd.ParseFlags(tc.flags))
+			_, request, err := parseUpdateJobCommandRequest(updateJobCmd)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, request)
+			require.Equal(t, job.CompletionSelectionSearch, request.Selection.Mode)
+			if tc.name == "singular instance key" {
+				require.Equal(t, "2251799813711967", request.Selection.Filter.ProcessInstanceKey)
+				require.Nil(t, request.Selection.ProcessScope)
+			} else {
+				require.Equal(t, "order", request.Selection.ProcessScope.Search.Filter.BpmnProcessId)
+			}
+		})
+	}
+}
+
+// TestJobProcessScopeUpdateLiteralPredicates locks in literal scoped matching
+// and the established handling of whitespace on legacy routes.
+func TestJobProcessScopeUpdateLiteralPredicates(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want job.CompletionFilter
+	}{
+		{"scoped", []string{"-b", "order"}, job.CompletionFilter{
+			Type: " ", Worker: " worker ", ElementId: " task ", ElementInstanceKey: "2251799813711001",
+		}},
+		{"legacy singular instance", []string{"--pi-key", "2251799813711000"}, job.CompletionFilter{
+			Worker: "worker", ElementId: "task", ProcessInstanceKey: "2251799813711000", ElementInstanceKey: "2251799813711001",
+		}},
+		{"unscoped", nil, job.CompletionFilter{
+			Worker: "worker", ElementId: "task", ElementInstanceKey: "2251799813711001",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetCommandTreeFlags(Root())
+			t.Cleanup(func() { resetCommandTreeFlags(Root()) })
+			flags := []string{"--complete", "--type", " ", "--worker", " worker ", "--element-id", " task ",
+				"--element-instance-key", " 2251799813711001 "}
+			require.NoError(t, updateJobCmd.ParseFlags(append(flags, tt.args...)))
+			_, request, err := parseUpdateJobCommandRequest(updateJobCmd)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, request.Selection.Filter)
+		})
+	}
+}

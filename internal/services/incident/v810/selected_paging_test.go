@@ -40,6 +40,7 @@ func TestBusinessIDResolveIncidentPaging(t *testing.T) {
 						require.NoError(t, err)
 						require.Equal(t, "second", string(*page.After))
 					} else {
+						total = 1000
 						more = true
 						cursor = "second"
 					}
@@ -49,7 +50,6 @@ func TestBusinessIDResolveIncidentPaging(t *testing.T) {
 				} else if mode == "sparse" || mode == "cycle" {
 					total = 1
 					if calls == 1 || mode == "cycle" {
-						more = true
 						cursor = "second"
 					} else {
 						items = append(items, camunda.IncidentResult{IncidentKey: "1", ProcessInstanceKey: "p"})

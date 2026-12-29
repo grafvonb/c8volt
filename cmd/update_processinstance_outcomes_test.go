@@ -179,7 +179,7 @@ func TestUpdateProcessInstanceOutcomeFailFastSkipped(t *testing.T) {
 }
 
 // TestUpdateProcessInstanceOutcomeHumanModes keeps partial outcome detail in
-// normal and debug output while quiet mode suppresses informational rendering.
+// normal and debug output while quiet retains the final ERROR and suppresses INFO.
 func TestUpdateProcessInstanceOutcomeHumanModes(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -202,12 +202,12 @@ func TestUpdateProcessInstanceOutcomeHumanModes(t *testing.T) {
 			stdout, stderr, err := runProcessInstanceOutcomeCommand(t, server, args...)
 			requireCommandExitCode(t, err, exitcode.Error)
 			require.Empty(t, stdout)
-			require.Equal(t, test.wantHuman, strings.Contains(stderr, "updated process-instance 101: submitted"))
-			require.Equal(t, test.wantHuman, strings.Contains(stderr, "updated process-instance 202: mutation failed:"))
+			require.NotContains(t, stderr, "updated process-instance 101: submitted")
+			require.NotContains(t, stderr, "updated process-instance 202: mutation failed:")
+			require.Equal(t, 1, strings.Count(stderr, "ERROR update process-instance variables:"))
 			require.Equal(t, test.wantHTTP, strings.Contains(stderr, "DEBUG api #"))
 			if test.wantHuman {
 				require.Contains(t, stderr, "updated: 2 (mutation accepted: 1, unchanged: 0, failed: 1, skipped: 0)")
-				require.NotContains(t, stderr, "ERROR update process-instance variables")
 			}
 		})
 	}
@@ -230,12 +230,7 @@ func TestRenderUpdateProcessInstanceOutcomeStates(t *testing.T) {
 	}}
 	require.NoError(t, renderUpdateProcessInstanceVariableFailure(cmd, results, fmt.Errorf("partial update")))
 	require.Equal(t,
-		"updated process-instance confirmed: confirmed\n"+
-			"updated process-instance confirmation-failed: confirmation failed: missing approved\n"+
-			"updated process-instance unchanged: unchanged\n"+
-			"updated process-instance mutation-failed: mutation failed: denied\n"+
-			"updated process-instance skipped: skipped\n"+
-			"updated: 5 (mutation accepted: 2, unchanged: 1, failed: 2, skipped: 1)\n",
+		"updated: 5 (mutation accepted: 2, unchanged: 1, failed: 2, skipped: 1)\n",
 		output.String(),
 	)
 }

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/camunda/camunda.git",
-  "tag": "8.8.46",
-  "commit": "1cd0dcf5af730abd49ffc859e21d9da35178ee62",
+  "tag": "8.8.51",
+  "commit": "7d60f1471726d8c95ef5bbe14e4bd1fdb44814d5",
   "sourceSpec": "zeebe/gateway-protocol/src/main/proto/rest-api.yaml",
-  "sourceSpecSha256": "1ea6bb4263cdd606357b908d926885ef4e7bf0b3d5c0b85d6c0803d5a021c0cf",
+  "sourceSpecSha256": "57f57f769bb0ca53fce57070aa5e865761357a14e93eb7e84d3a10392c37ab11",
   "transformations": [
     {
       "path": "api/mutations/mutate-search-query-schemas.py",
@@ -31,8 +31,8 @@
     "redocly": "2.76.0",
     "oapi-codegen": "2.8.2"
   },
-  "preparedSpecSha256": "068fc71e9a1a3bd3f741105a50d3cabde1066c40d2c6c9db4e4de304fc1f099c",
-  "generatedClientSha256": "1c829e871a4b9bf56931ac1315a3484c297f438c5da3df300446e52e46469123",
+  "preparedSpecSha256": "fb67b7b9d06c2c0dcf2bdd30fecf2ab590022d9cf4c716314820f69f935656f3",
+  "generatedClientSha256": "6c9d05fc06a72d1c82a921317d4d3f2fbab11b4d116876cb73998d927bb52765",
   "generatorConfigSha256": "c7d6a1c3d3e122fd322f10fe14c9e5b8a865c7c0ad182b207ce43ef914390fe3",
-  "command": "bash api/refresh-clients.sh --target v88 --camunda-tag 8.8.46"
+  "command": "bash api/refresh-clients.sh --target v88 --camunda-tag 8.8.51"
 }

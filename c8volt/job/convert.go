@@ -15,14 +15,14 @@ import (
 func toDomainCompletionSelection(s CompletionSelection) d.CompletionSelection {
 	filter := d.CompletionFilter(s.Filter)
 	filter.Retries = toolx.CopyPtr(s.Filter.Retries)
-	return d.CompletionSelection{Mode: d.CompletionSelectionMode(s.Mode), InputForm: d.CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
+	return d.CompletionSelection{ProcessScope: toDomainProcessScope(s.ProcessScope), Mode: d.CompletionSelectionMode(s.Mode), InputForm: d.CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
 }
 
 // fromDomainCompletionSelection isolates mutable input provenance from service-owned values.
 func fromDomainCompletionSelection(s d.CompletionSelection) CompletionSelection {
 	filter := CompletionFilter(s.Filter)
 	filter.Retries = toolx.CopyPtr(s.Filter.Retries)
-	return CompletionSelection{Mode: CompletionSelectionMode(s.Mode), InputForm: CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
+	return CompletionSelection{ProcessScope: fromDomainProcessScope(s.ProcessScope), Mode: CompletionSelectionMode(s.Mode), InputForm: CompletionInputForm(s.InputForm), Keys: slices.Clone(s.Keys), Filter: filter, BatchSize: s.BatchSize, Limit: s.Limit}
 }
 
 // toDomainCompletionRequest snapshots JSON-compatible payloads without shared nested maps or float coercion.
@@ -44,7 +44,7 @@ func fromDomainCompletionCandidate(c d.CompletionCandidate) CompletionCandidate 
 // fromDomainPreparedCompletionBatch preserves both complete plans and incomplete observations.
 func fromDomainPreparedCompletionBatch(b d.PreparedCompletionBatch) (PreparedCompletionBatch, error) {
 	variables, err := toolx.CopyJSONMap(b.Variables)
-	out := PreparedCompletionBatch{SetBusinessID: toolx.CopyPtr(b.SetBusinessID), Selection: fromDomainCompletionSelection(b.Selection), DiscoveryTenant: b.DiscoveryTenant, TenantIDs: slices.Clone(b.TenantIDs), Candidates: toolx.MapSlice(b.Candidates, fromDomainCompletionCandidate), Status: CompletionPreparationStatus(b.Status), CompletionReason: CompletionReason(b.CompletionReason), PageCount: b.PageCount, ObservedCount: b.ObservedCount, Limited: b.Limited, Variables: variables}
+	out := PreparedCompletionBatch{scopeEvidence: b.ScopeEvidence.Clone(), SetBusinessID: toolx.CopyPtr(b.SetBusinessID), Selection: fromDomainCompletionSelection(b.Selection), DiscoveryTenant: b.DiscoveryTenant, TenantIDs: slices.Clone(b.TenantIDs), Candidates: toolx.MapSlice(b.Candidates, fromDomainCompletionCandidate), Status: CompletionPreparationStatus(b.Status), CompletionReason: CompletionReason(b.CompletionReason), PageCount: b.PageCount, ObservedCount: b.ObservedCount, Limited: b.Limited, Variables: variables}
 	if err != nil {
 		return out, fmt.Errorf("%w: invalid prepared completion variables: %v", d.ErrMalformedResponse, err)
 	}
@@ -54,7 +54,7 @@ func fromDomainPreparedCompletionBatch(b d.PreparedCompletionBatch) (PreparedCom
 // toDomainPreparedCompletionBatch snapshots the public in-memory plan before service validation.
 func toDomainPreparedCompletionBatch(b PreparedCompletionBatch) (d.PreparedCompletionBatch, error) {
 	variables, err := toolx.CopyJSONMap(b.Variables)
-	out := d.PreparedCompletionBatch{SetBusinessID: toolx.CopyPtr(b.SetBusinessID), Selection: toDomainCompletionSelection(b.Selection), DiscoveryTenant: b.DiscoveryTenant, TenantIDs: slices.Clone(b.TenantIDs), Candidates: toolx.MapSlice(b.Candidates, toDomainCompletionCandidate), Status: d.CompletionPreparationStatus(b.Status), CompletionReason: d.CompletionReason(b.CompletionReason), PageCount: b.PageCount, ObservedCount: b.ObservedCount, Limited: b.Limited, Variables: variables}
+	out := d.PreparedCompletionBatch{ScopeEvidence: b.scopeEvidence.Clone(), SetBusinessID: toolx.CopyPtr(b.SetBusinessID), Selection: toDomainCompletionSelection(b.Selection), DiscoveryTenant: b.DiscoveryTenant, TenantIDs: slices.Clone(b.TenantIDs), Candidates: toolx.MapSlice(b.Candidates, toDomainCompletionCandidate), Status: d.CompletionPreparationStatus(b.Status), CompletionReason: d.CompletionReason(b.CompletionReason), PageCount: b.PageCount, ObservedCount: b.ObservedCount, Limited: b.Limited, Variables: variables}
 	if err != nil {
 		return out, fmt.Errorf("%w: invalid prepared completion variables: %v", d.ErrValidation, err)
 	}

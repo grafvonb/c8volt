@@ -46,6 +46,7 @@ counts are available only c8.10+. DRAINING blocks new starts while unfinished
 instances remain; active and suspended counts are separate.
 
 Use --watch to refresh until interrupted, or --xml to retrieve the BPMN model.
+XML retrieval failures log a concise reason. Use --debug for redacted HTTP diagnostics.
 Watch requires human output and cannot be combined with --json, --keys-only,
 --xml, --quiet, or --automation.`,
 	Example: `  c8volt get process-definition --latest
@@ -81,6 +82,8 @@ func runGetProcessDefinition(cmd *cobra.Command, args []string) {
 	runSearchProcessDefinitions(cmd, cli, log, cfg.App.NoErrCodes, filter)
 }
 
+// runGetProcessDefinitionXML bounds backend failures without changing raw XML
+// output, format guards, original classification or independent writer failures.
 func runGetProcessDefinitionXML(cmd *cobra.Command, cli c8volt.API, log *slog.Logger, noErrCodes bool, filter process.ProcessDefinitionFilter) {
 	if err := validateProcessDefinitionXMLFlags(filter); err != nil {
 		handleCommandError(cmd, log, noErrCodes, err)
@@ -89,7 +92,8 @@ func runGetProcessDefinitionXML(cmd *cobra.Command, cli c8volt.API, log *slog.Lo
 	log.Debug(fmt.Sprintf("getting pd %s xml", filter.Key))
 	xml, err := cli.GetProcessDefinitionXML(cmd.Context(), filter.Key, collectExplicitAdminInputOptions()...)
 	if err != nil {
-		ferrors.HandleAndExit(log, noErrCodes, fmt.Errorf("get process definition xml: %w", err))
+		handleCommandError(cmd, log, noErrCodes, fmt.Errorf("get process definition xml: %w", err),
+			"get process definition xml: "+boundedCommandFailureReason(err))
 	}
 	if _, err := io.WriteString(cmd.OutOrStdout(), xml); err != nil {
 		ferrors.HandleAndExit(log, noErrCodes, fmt.Errorf("error writing process definition xml: %w", err))

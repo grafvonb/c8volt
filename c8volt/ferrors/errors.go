@@ -82,32 +82,33 @@ func NormalizeDomain(err error) error {
 		return nil
 	}
 
+	cause := purgePrimaryCause(err)
 	switch {
 	case isNormalized(err):
 		return err
-	case errors.Is(err, domain.ErrBadRequest),
-		errors.Is(err, domain.ErrValidation):
+	case errors.Is(cause, domain.ErrBadRequest),
+		errors.Is(cause, domain.ErrValidation):
 		return wrap(ErrInvalidInput, err)
-	case errors.Is(err, domain.ErrUnauthorized),
-		errors.Is(err, domain.ErrForbidden),
-		errors.Is(err, domain.ErrPrecondition):
+	case errors.Is(cause, domain.ErrUnauthorized),
+		errors.Is(cause, domain.ErrForbidden),
+		errors.Is(cause, domain.ErrPrecondition):
 		return wrap(ErrLocalPrecondition, err)
-	case errors.Is(err, domain.ErrUnsupported):
+	case errors.Is(cause, domain.ErrUnsupported):
 		return wrap(ErrUnsupported, err)
-	case errors.Is(err, domain.ErrNotFound):
+	case errors.Is(cause, domain.ErrNotFound):
 		return wrap(ErrNotFound, err)
-	case errors.Is(err, domain.ErrConflict):
+	case errors.Is(cause, domain.ErrConflict):
 		return wrap(ErrConflict, err)
-	case errors.Is(err, domain.ErrGatewayTimeout),
-		errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(cause, domain.ErrGatewayTimeout),
+		errors.Is(cause, context.DeadlineExceeded):
 		return wrap(ErrTimeout, err)
-	case errors.Is(err, domain.ErrRateLimited),
-		errors.Is(err, domain.ErrUnavailable):
+	case errors.Is(cause, domain.ErrRateLimited),
+		errors.Is(cause, domain.ErrUnavailable):
 		return wrap(ErrUnavailable, err)
-	case errors.Is(err, domain.ErrMalformedResponse):
+	case errors.Is(cause, domain.ErrMalformedResponse):
 		return wrap(ErrMalformedResponse, err)
-	case errors.Is(err, domain.ErrUpstream),
-		errors.Is(err, domain.ErrInternal):
+	case errors.Is(cause, domain.ErrUpstream),
+		errors.Is(cause, domain.ErrInternal):
 		return wrap(ErrInternal, err)
 	default:
 		return err
@@ -120,23 +121,42 @@ func NormalizeLocal(err error) error {
 		return nil
 	}
 
+	cause := purgePrimaryCause(err)
 	switch {
 	case isNormalized(err):
 		return err
-	case errors.Is(err, services.ErrNoConfig),
-		errors.Is(err, services.ErrNoHTTPClient),
-		errors.Is(err, services.ErrNoLogger):
+	case errors.Is(cause, services.ErrNoConfig),
+		errors.Is(cause, services.ErrNoHTTPClient),
+		errors.Is(cause, services.ErrNoLogger):
 		return wrap(ErrLocalPrecondition, err)
-	case errors.Is(err, services.ErrUnknownAPIVersion):
+	case errors.Is(cause, services.ErrUnknownAPIVersion):
 		return wrap(ErrUnsupported, err)
-	case errors.Is(err, toolx.ErrUnknownCamundaVersion):
+	case errors.Is(cause, toolx.ErrUnknownCamundaVersion):
 		return wrap(ErrUnsupported, err)
-	case errors.Is(err, context.Canceled),
-		errors.Is(err, ErrFailedFast):
+	case errors.Is(cause, context.Canceled),
+		errors.Is(cause, ErrFailedFast):
 		return wrap(ErrLocalPrecondition, err)
 	default:
 		return err
 	}
+}
+
+// purgePrimaryCause keeps related evidence from changing the failure class.
+func purgePrimaryCause(err error) error {
+	for failure, ok := err.(*domain.PurgeRootCancellationFailure); ok; failure, ok = err.(*domain.PurgeRootCancellationFailure) {
+		err = failure.Primary
+	}
+	return err
+}
+
+// PurgeDiagnosticCause returns the cause that stopped the purge. Related
+// request and observation errors remain available on the original error.
+func PurgeDiagnosticCause(err error) error {
+	var failure *domain.PurgeRootCancellationFailure
+	if errors.As(err, &failure) {
+		return purgePrimaryCause(failure)
+	}
+	return err
 }
 
 // Normalize is the shared CLI normalization entry point used before rendering or
@@ -276,7 +296,8 @@ func wrap(classErr error, err error) error {
 	}
 	classified := fmt.Errorf("%w: %v", classErr, err)
 	var failure *domain.ProcessInstanceMutationFailure
-	if errors.As(err, &failure) || httpc.IsRequestRateWaitError(err) || httpc.HasFailureDetails(err) {
+	var purgeFailure *domain.PurgeRootCancellationFailure
+	if errors.As(err, &failure) || errors.As(err, &purgeFailure) || httpc.IsRequestRateWaitError(err) || httpc.HasFailureDetails(err) {
 		return &mutationError{classified: classified, cause: err}
 	}
 	return classified

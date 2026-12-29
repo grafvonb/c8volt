@@ -98,62 +98,26 @@ func validatePISearchFlags(cmds ...*cobra.Command) error {
 	if _, err := parsePIVariableFilters(); err != nil {
 		return err
 	}
-	if flagGetPIProcessDefinitionKey != "" &&
-		(flagGetPIBpmnProcessID != "" ||
-			flagGetPIProcessVersion != 0 ||
-			flagGetPIProcessVersionTag != "") {
-		return mutuallyExclusiveFlagsf("--pd-key is mutually exclusive with --bpmn-process-id, --pd-version, and --pd-version-tag")
+	filter := process.ProcessInstanceFilter{
+		BpmnProcessId: flagGetPIBpmnProcessID, ProcessDefinitionKey: flagGetPIProcessDefinitionKey,
+		ProcessVersion: flagGetPIProcessVersion, ProcessVersionTag: flagGetPIProcessVersionTag,
 	}
-	if err := validatePIDateFlag("--start-date-after", flagGetPIStartDateAfter); err != nil {
+	if err := validatePIProcessDefinitionFilter(filter); err != nil {
 		return err
 	}
-	if err := validatePIDateFlag("--start-date-before", flagGetPIStartDateBefore); err != nil {
+	now := relativeDayNow()
+	start := piDateRange{after: flagGetPIStartDateAfter, before: flagGetPIStartDateBefore, newer: flagGetPIStartBeforeDays, older: flagGetPIStartAfterDays}
+	if _, _, err := start.resolve("start-date", now); err != nil {
 		return err
 	}
-	if err := validatePIDateFlag("--end-date-after", flagGetPIEndDateAfter); err != nil {
+	end := piDateRange{after: flagGetPIEndDateAfter, before: flagGetPIEndDateBefore, newer: flagGetPIEndBeforeDays, older: flagGetPIEndAfterDays}
+	if _, _, err := end.resolve("end-date", now); err != nil {
 		return err
 	}
-	if err := validatePIDateFlag("--end-date-before", flagGetPIEndDateBefore); err != nil {
-		return err
-	}
-	if err := validatePIRelativeDayFlag("--start-date-older-days", flagGetPIStartAfterDays); err != nil {
-		return err
-	}
-	if err := validatePIRelativeDayFlag("--start-date-newer-days", flagGetPIStartBeforeDays); err != nil {
-		return err
-	}
-	if err := validatePIRelativeDayFlag("--end-date-older-days", flagGetPIEndAfterDays); err != nil {
-		return err
-	}
-	if err := validatePIRelativeDayFlag("--end-date-newer-days", flagGetPIEndBeforeDays); err != nil {
-		return err
-	}
-	if err := validatePIMixedDateFilterInputs(); err != nil {
-		return err
-	}
-	if err := validatePIDateRange("--start-date-after", flagGetPIStartDateAfter, "--start-date-before", flagGetPIStartDateBefore); err != nil {
-		return err
-	}
-	if err := validatePIDateRange("--end-date-after", flagGetPIEndDateAfter, "--end-date-before", flagGetPIEndDateBefore); err != nil {
-		return err
-	}
-	if err := validatePIDateRange("--start-date-newer-days", pickPIDateBound("", flagGetPIStartBeforeDays), "--start-date-older-days", pickPIDateUpperBound("", flagGetPIStartAfterDays)); err != nil {
-		return err
-	}
-	if err := validatePIDateRange("--end-date-newer-days", pickPIDateBound("", flagGetPIEndBeforeDays), "--end-date-older-days", pickPIDateUpperBound("", flagGetPIEndAfterDays)); err != nil {
-		return err
-	}
-	if flagGetPIBpmnProcessID == "" &&
-		(flagGetPIProcessVersion != 0 || flagGetPIProcessVersionTag != "") {
-		return missingDependentFlagsf("--pd-version and --pd-version-tag require --bpmn-process-id to be set")
-	}
-	if flagGetPIChildrenOnly && flagGetPIRootsOnly {
-		return forbiddenFlagCombinationf("using both --children-only and --roots-only filters returns does not make sense")
-	}
-	if activeIncidentFilterCount() > 1 {
-		return forbiddenFlagCombinationf("using --incidents-only, --direct-incidents-only, and --no-incidents-only together does not make sense")
-	}
-	return nil
+	return validatePISearchModes(process.ProcessInstanceSearchLocalFilters{
+		ChildrenOnly: flagGetPIChildrenOnly, RootsOnly: flagGetPIRootsOnly,
+		IncidentsOnly: flagGetPIIncidentsOnly, DirectIncidentsOnly: flagGetPIDirectIncidentsOnly, NoIncidentsOnly: flagGetPINoIncidentsOnly,
+	})
 }
 
 // isPILimitFlagChanged distinguishes an omitted --limit from an explicit zero,
@@ -277,18 +241,27 @@ func validatePIWithElementsUsage(keyCount int, filterFlagsSet bool) error {
 	return nil
 }
 
-func activeIncidentFilterCount() int {
-	count := 0
-	if flagGetPIIncidentsOnly {
-		count++
+// validatePIProcessDefinitionFilter preserves the shared definition flag dependencies.
+func validatePIProcessDefinitionFilter(filter process.ProcessInstanceFilter) error {
+	hasVersion := filter.ProcessVersion != 0 || filter.ProcessVersionTag != ""
+	if filter.ProcessDefinitionKey != "" && (filter.BpmnProcessId != "" || hasVersion) {
+		return mutuallyExclusiveFlagsf("--pd-key is mutually exclusive with --bpmn-process-id, --pd-version, and --pd-version-tag")
 	}
-	if flagGetPIDirectIncidentsOnly {
-		count++
+	if filter.BpmnProcessId == "" && hasVersion {
+		return missingDependentFlagsf("--pd-version and --pd-version-tag require --bpmn-process-id to be set")
 	}
-	if flagGetPINoIncidentsOnly {
-		count++
+	return nil
+}
+
+// validatePISearchModes rejects mutually exclusive relationship or incident selections.
+func validatePISearchModes(local process.ProcessInstanceSearchLocalFilters) error {
+	if local.ChildrenOnly && local.RootsOnly {
+		return forbiddenFlagCombinationf("using both --children-only and --roots-only filters returns does not make sense")
 	}
-	return count
+	if (local.IncidentsOnly && (local.DirectIncidentsOnly || local.NoIncidentsOnly)) || (local.DirectIncidentsOnly && local.NoIncidentsOnly) {
+		return forbiddenFlagCombinationf("using --incidents-only, --direct-incidents-only, and --no-incidents-only together does not make sense")
+	}
+	return nil
 }
 
 // useInvalidInputFlagErrors maps Cobra flag parsing failures into the command's
@@ -300,41 +273,44 @@ func useInvalidInputFlagErrors(cmd *cobra.Command) {
 	})
 }
 
-// validatePIMixedDateFilterInputs rejects using absolute dates and relative-day
-// selectors for the same bound family. Keeping one style per start/end range
-// avoids silently choosing one operator intent over another.
-func validatePIMixedDateFilterInputs() error {
-	if hasStartPIAbsoluteDateFlags() && hasStartPIRelativeDayFlags() {
-		return mutuallyExclusiveFlagsf("start-date absolute and relative day filters cannot be combined")
+// piDateRange holds alternate absolute and relative bounds for one date field.
+type piDateRange struct {
+	after, before string
+	newer, older  int
+}
+
+// resolve validates both styles and resolves relative bounds against one UTC day.
+func (r piDateRange) resolve(family string, now time.Time) (string, string, error) {
+	afterFlag, beforeFlag := "--"+family+"-after", "--"+family+"-before"
+	newerFlag, olderFlag := "--"+family+"-newer-days", "--"+family+"-older-days"
+	if err := validatePIDateFlag(afterFlag, r.after); err != nil {
+		return "", "", err
 	}
-	if hasEndPIAbsoluteDateFlags() && hasEndPIRelativeDayFlags() {
-		return mutuallyExclusiveFlagsf("end-date absolute and relative day filters cannot be combined")
+	if err := validatePIDateFlag(beforeFlag, r.before); err != nil {
+		return "", "", err
 	}
-	return nil
-}
-
-// hasStartPIAbsoluteDateFlags reports whether either absolute start-date bound
-// participates in validation.
-func hasStartPIAbsoluteDateFlags() bool {
-	return flagGetPIStartDateAfter != "" || flagGetPIStartDateBefore != ""
-}
-
-// hasEndPIAbsoluteDateFlags reports whether either absolute end-date bound
-// participates in validation.
-func hasEndPIAbsoluteDateFlags() bool {
-	return flagGetPIEndDateAfter != "" || flagGetPIEndDateBefore != ""
-}
-
-// hasStartPIRelativeDayFlags reports whether either relative start-date bound
-// was set by the operator.
-func hasStartPIRelativeDayFlags() bool {
-	return flagGetPIStartAfterDays >= 0 || flagGetPIStartBeforeDays >= 0
-}
-
-// hasEndPIRelativeDayFlags reports whether either relative end-date bound was
-// set by the operator.
-func hasEndPIRelativeDayFlags() bool {
-	return flagGetPIEndAfterDays >= 0 || flagGetPIEndBeforeDays >= 0
+	if err := validatePIRelativeDayFlag(olderFlag, r.older); err != nil {
+		return "", "", err
+	}
+	if err := validatePIRelativeDayFlag(newerFlag, r.newer); err != nil {
+		return "", "", err
+	}
+	if (r.after != "" || r.before != "") && (r.newer >= 0 || r.older >= 0) {
+		return "", "", mutuallyExclusiveFlagsf("%s absolute and relative day filters cannot be combined", family)
+	}
+	after, before := r.after, r.before
+	if r.newer >= 0 {
+		afterFlag = newerFlag
+		after = now.AddDate(0, 0, -r.newer).Format(time.DateOnly)
+	}
+	if r.older >= 0 {
+		beforeFlag = olderFlag
+		before = now.AddDate(0, 0, -r.older).Format(time.DateOnly)
+	}
+	if err := validatePIDateRange(afterFlag, after, beforeFlag, before); err != nil {
+		return "", "", err
+	}
+	return after, before, nil
 }
 
 // validatePIDateFlag enforces the YYYY-MM-DD contract accepted by Operate date

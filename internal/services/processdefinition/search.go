@@ -5,66 +5,109 @@ package processdefinition
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"strings"
 
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
 )
 
-// SearchProcessDefinitionsPages owns process-definition page traversal and
-// limit trimming while callers retain rendering and prompt decisions.
-func SearchProcessDefinitionsPages(ctx context.Context, api API, request d.ProcessDefinitionSearchRequest, visitor d.ProcessDefinitionSearchPageVisitor, opts ...services.CallOption) (d.ProcessDefinitionSearchPagesResult, error) {
+// SearchProcessDefinitionsPages owns process-definition traversal and returns
+// only validated pages as evidence, including when a later page fails.
+func SearchProcessDefinitionsPages(ctx context.Context, api API, request d.ProcessDefinitionSearchRequest, visitor d.ProcessDefinitionSearchPageVisitor, opts ...services.CallOption) (result d.ProcessDefinitionSearchPagesResult, err error) {
 	normalizeProcessDefinitionSearchRequest(&request)
-
 	pageReq := request.Page
-	batchSize := pageReq.Size
 	traversalLimit := request.Limit
 	if request.Latest {
 		traversalLimit = 0
 		request.Filter.IsLatestVersion = true
 	}
-	items := make([]d.ProcessDefinition, 0, minPositiveProcessDefinitionSearchSize(batchSize, traversalLimit))
-	pages := int32(0)
+	result = d.ProcessDefinitionSearchPagesResult{
+		Items:      make([]d.ProcessDefinition, 0, minPositiveProcessDefinitionSearchSize(pageReq.Size, traversalLimit)),
+		Limit:      request.Limit,
+		Completion: d.ProcessDefinitionSearchCompletionIncomplete,
+	}
+	defer func() { result.Items = finalizeProcessDefinitionSearchItems(result.Items, request) }()
+	if pageReq.From < 0 {
+		return result, fmt.Errorf("%w: process-definition search offset cannot be negative", d.ErrValidation)
+	}
+	seenCursors := map[string]struct{}{pageReq.After: {}}
+	seenOffsets := make(map[string]struct{})
+	rawKeys := make(map[string]struct{})
 	for {
-		if processDefinitionSearchLimitReached(len(items), traversalLimit) {
-			break
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
-		pageReq.Size = batchSize
 		page, err := api.SearchProcessDefinitionsPage(ctx, request.Filter, pageReq, opts...)
 		if err != nil {
-			return d.ProcessDefinitionSearchPagesResult{}, err
+			return result, err
 		}
-		rawCount := len(page.Items)
-		page.Items = limitProcessDefinitionSearchItems(page.Items, traversalLimit, int32(len(items)))
-		items = append(items, page.Items...)
-		pages++
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		if page.Request != pageReq {
+			return result, malformedDefinitionContinuation("response request does not match")
+		}
+		for _, item := range page.Items {
+			rawKeys[item.Key] = struct{}{}
+		}
+		observed := int64(request.Page.From) + int64(len(rawKeys))
+		if err := validateDefinitionContinuation(page, observed); err != nil {
+			return result, err
+		}
+		if page.EndCursor != "" {
+			if _, seen := seenCursors[page.EndCursor]; seen {
+				return result, malformedDefinitionContinuation("cursor did not advance or forms a cycle")
+			}
+			seenCursors[page.EndCursor] = struct{}{}
+		}
+		next := pageReq
+		if page.OverflowState == d.ProcessInstanceOverflowStateHasMore {
+			next, err = nextProcessDefinitionSearchPageRequest(page, seenOffsets)
+			if err != nil {
+				return result, err
+			}
+		}
+		if result.Pages == math.MaxInt32 {
+			return result, malformedDefinitionContinuation("page count overflow")
+		}
 
-		limitReached := processDefinitionSearchLimitReached(len(items), traversalLimit)
+		page.Items = limitProcessDefinitionSearchItems(page.Items, traversalLimit, int32(len(result.Items)))
+		result.Items = append(result.Items, page.Items...)
+		result.Pages++
+
+		limitReached := processDefinitionSearchLimitReached(len(result.Items), traversalLimit)
+		action := d.ProcessDefinitionSearchPageActionContinue
 		if visitor != nil {
-			action, err := visitor(d.ProcessDefinitionSearchPageStep{
+			action, err = visitor(d.ProcessDefinitionSearchPageStep{
 				Page:            page,
-				CumulativeCount: int32(len(items)),
+				CumulativeCount: int32(len(result.Items)),
 				LimitReached:    limitReached,
 			})
 			if err != nil {
-				return d.ProcessDefinitionSearchPagesResult{}, err
+				return result, err
 			}
-			if action == d.ProcessDefinitionSearchPageActionStop {
-				break
+			if action != d.ProcessDefinitionSearchPageActionContinue && action != d.ProcessDefinitionSearchPageActionStop {
+				return result, malformedDefinitionContinuation("unknown visitor action")
 			}
 		}
-		if limitReached || page.OverflowState != d.ProcessInstanceOverflowStateHasMore {
-			break
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
-		if rawCount == 0 && page.EndCursor == "" {
-			break
+		switch {
+		case limitReached:
+			result.Completion = d.ProcessDefinitionSearchCompletionLimitReached
+		case page.OverflowState == d.ProcessInstanceOverflowStateNoMore:
+			result.Completion = d.ProcessDefinitionSearchCompletionExhausted
+		case action == d.ProcessDefinitionSearchPageActionStop:
+			result.Completion = d.ProcessDefinitionSearchCompletionVisitorStopped
+		default:
+			pageReq = next
+			continue
 		}
-		pageReq = nextProcessDefinitionSearchPageRequest(pageReq, page, rawCount)
+		return result, nil
 	}
-	return d.ProcessDefinitionSearchPagesResult{
-		Items: finalizeProcessDefinitionSearchItems(items, request),
-		Limit: request.Limit,
-		Pages: pages,
-	}, nil
 }
 
 // CollectProcessDefinitionWatchSnapshot collects one complete process-definition
@@ -91,6 +134,7 @@ func CollectProcessDefinitionWatchSnapshot(ctx context.Context, api API, request
 	}
 }
 
+// collectProcessDefinitionPagedWatchSnapshot publishes only an exhausted discovery as a snapshot.
 func collectProcessDefinitionPagedWatchSnapshot(ctx context.Context, api API, request d.ProcessDefinitionSearchRequest, opts ...services.CallOption) (d.ProcessDefinitionWatchSnapshot, error) {
 	var reportedTotal *d.ProcessDefinitionReportedTotal
 	result, err := SearchProcessDefinitionsPages(ctx, api, request, func(step d.ProcessDefinitionSearchPageStep) (d.ProcessDefinitionSearchPageAction, error) {
@@ -102,6 +146,9 @@ func collectProcessDefinitionPagedWatchSnapshot(ctx context.Context, api API, re
 	}, opts...)
 	if err != nil {
 		return d.ProcessDefinitionWatchSnapshot{}, err
+	}
+	if result.Completion != d.ProcessDefinitionSearchCompletionExhausted {
+		return d.ProcessDefinitionWatchSnapshot{}, malformedDefinitionContinuation("watch discovery was not exhausted")
 	}
 	return newProcessDefinitionWatchSnapshot(result.Items, result.Pages, reportedTotal), nil
 }
@@ -153,17 +200,63 @@ func limitProcessDefinitionSearchItems(items []d.ProcessDefinition, limit int32,
 	return items
 }
 
-func nextProcessDefinitionSearchPageRequest(current d.ProcessDefinitionPageRequest, page d.ProcessDefinitionPage, rawCount int) d.ProcessDefinitionPageRequest {
-	advance := rawCount
-	if advance == 0 {
-		advance = int(current.Size)
+// validateDefinitionContinuation rejects ambiguous states and totals inconsistent with distinct raw observations.
+func validateDefinitionContinuation(page d.ProcessDefinitionPage, observed int64) error {
+	switch page.OverflowState {
+	case d.ProcessInstanceOverflowStateNoMore, d.ProcessInstanceOverflowStateHasMore:
+	default:
+		return malformedDefinitionContinuation("unknown or indeterminate continuation state")
 	}
-	next := d.ProcessDefinitionPageRequest{From: current.From + int32(advance), Size: current.Size}
-	if page.EndCursor != "" {
-		next.After = page.EndCursor
-		return next
+	total := page.ReportedTotal
+	if total == nil {
+		return nil
 	}
-	return next
+	if total.Count < 0 {
+		return malformedDefinitionContinuation("negative reported total")
+	}
+	switch total.Kind {
+	case d.ProcessDefinitionReportedTotalKindExact:
+		if (page.OverflowState == d.ProcessInstanceOverflowStateHasMore && observed >= total.Count) ||
+			(page.OverflowState == d.ProcessInstanceOverflowStateNoMore && observed != total.Count) {
+			return malformedDefinitionContinuation("continuation contradicts exact total")
+		}
+	case d.ProcessDefinitionReportedTotalKindLowerBound:
+		if page.OverflowState == d.ProcessInstanceOverflowStateNoMore && observed <= total.Count {
+			return malformedDefinitionContinuation("terminal page before reported lower bound")
+		}
+	default:
+		return malformedDefinitionContinuation("unknown reported total kind")
+	}
+	return nil
+}
+
+// nextProcessDefinitionSearchPageRequest uses cursor or raw offset progress, never a guessed sparse offset.
+func nextProcessDefinitionSearchPageRequest(page d.ProcessDefinitionPage, seenOffsets map[string]struct{}) (d.ProcessDefinitionPageRequest, error) {
+	current := page.Request
+	position := int64(current.From) + int64(len(page.Items))
+	if position > math.MaxInt32 {
+		return current, malformedDefinitionContinuation("offset overflow")
+	}
+	if page.EndCursor == "" {
+		if current.After != "" || position == int64(current.From) {
+			return current, malformedDefinitionContinuation("missing continuation progress")
+		}
+		var signature strings.Builder
+		for _, item := range page.Items {
+			fmt.Fprintf(&signature, "%d:%s;", len(item.Key), item.Key)
+		}
+		key := signature.String()
+		if _, seen := seenOffsets[key]; seen {
+			return current, malformedDefinitionContinuation("offset page did not advance")
+		}
+		seenOffsets[key] = struct{}{}
+	}
+	return d.ProcessDefinitionPageRequest{From: int32(position), Size: current.Size, After: page.EndCursor}, nil
+}
+
+// malformedDefinitionContinuation retains a stable error class without leaking page cursors.
+func malformedDefinitionContinuation(reason string) error {
+	return fmt.Errorf("%w: invalid process-definition search metadata: %s", d.ErrMalformedResponse, reason)
 }
 
 // sortedProcessDefinitionSearchItems applies final version-neutral ordering

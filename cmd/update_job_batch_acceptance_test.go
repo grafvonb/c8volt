@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -870,5 +871,132 @@ func TestBulkCompletionAcceptanceSequentialListener(t *testing.T) {
 			require.Zero(t, f.writes[f.nextListener])
 			require.NotContains(t, stdout, f.nextListener)
 		})
+	}
+}
+
+// TestJobProcessScopeAcceptanceScale compares independently resolved scopes
+// against the same 1,000-key reference, with and without a final job cap.
+func TestJobProcessScopeAcceptanceScale(t *testing.T) {
+	const (
+		firstOwner  = "2251799813711000"
+		secondOwner = "2251799813711002"
+		firstDef    = "2251799813712000"
+		secondDef   = "2251799813712002"
+		batchSize   = 100
+		capJobs     = 103
+	)
+	keys := make([]string, 0, 1000)
+	owners := make(map[string]string, 1000)
+	rows := make([]string, 0, 1101)
+	// Deliberately return an entire raw page outside the AND intersection.
+	for i := 0; i < batchSize; i++ {
+		row := strings.ReplaceAll(bulkCompletionRow(completionAcceptanceKey(i), "CREATED"), firstOwner, "2251799813711003")
+		rows = append(rows, strings.TrimSuffix(row, "}")+`,"processDefinitionId":"other","processDefinitionKey":"2251799813712003"}`)
+	}
+	for i := 0; i < 1000; i++ {
+		key := completionAcceptanceKey(batchSize + i)
+		owner, definition := firstOwner, firstDef
+		if i%2 == 1 {
+			owner, definition = secondOwner, secondDef
+		}
+		keys = append(keys, key)
+		owners[key] = owner
+		row := strings.ReplaceAll(bulkCompletionRow(key, "CREATED"), firstOwner, owner)
+		row = strings.TrimSuffix(row, "}") + fmt.Sprintf(`,"processDefinitionId":"order","processDefinitionKey":%q}`, definition)
+		rows = append(rows, row)
+		if i == batchSize-1 {
+			rows = append(rows, row) // Repeat the job at the next page boundary.
+		}
+	}
+	pages := completionAcceptancePages(rows, batchSize)
+	for _, version := range []string{"8.8", "8.9", "8.10"} {
+		for _, route := range []struct {
+			name, path, first, second string
+			flags                     []string
+			discovery, jobs           map[string]any
+		}{
+			{name: "native", flags: []string{"-b", "order"}, jobs: map[string]any{"processDefinitionId": "order"}},
+			{name: "explicit owner reference", flags: []string{"--pi-key", secondOwner + "," + firstOwner}, jobs: map[string]any{"processInstanceKey": map[string]any{"$in": []any{firstOwner, secondOwner}}}},
+			{name: "definition metadata", path: "/v2/process-definitions/search", flags: []string{"-b", "order", "--pd-version-tag", "stable"},
+				discovery: map[string]any{"processDefinitionId": "order", "versionTag": "stable", "tenantId": "tenant-a"},
+				first:     `{"processDefinitionKey":"` + firstDef + `","processDefinitionId":"order","versionTag":"stable","tenantId":"tenant-a"}`,
+				second:    `{"processDefinitionKey":"` + secondDef + `","processDefinitionId":"order","versionTag":"stable","tenantId":"tenant-a"}`,
+				jobs:      map[string]any{"processDefinitionId": "order", "processDefinitionKey": map[string]any{"$in": []any{firstDef, secondDef}}}},
+			{name: "instance membership", path: "/v2/process-instances/search", flags: []string{"-b", "order", "--pi-state", "active", "--children-only"},
+				discovery: map[string]any{"processDefinitionId": "order", "state": "ACTIVE", "tenantId": "tenant-a"},
+				first:     `{"processInstanceKey":"` + firstOwner + `","parentProcessInstanceKey":"1","state":"ACTIVE","tenantId":"tenant-a"}`,
+				second:    `{"processInstanceKey":"` + secondOwner + `","parentProcessInstanceKey":"1","state":"ACTIVE","tenantId":"tenant-a"}`,
+				jobs:      map[string]any{"processDefinitionId": "order", "processInstanceKey": map[string]any{"$in": []any{firstOwner, secondOwner}}}},
+		} {
+			t.Run(version+"/"+route.name, func(t *testing.T) {
+				for _, limit := range []int{0, capJobs} {
+					t.Run("limit="+strconv.Itoa(limit), func(t *testing.T) {
+						var exchanges []scopeReadExchange
+						if route.path != "" {
+							foreign := strings.NewReplacer(firstOwner, "2251799813711003", firstDef, "2251799813712003", "tenant-a", "tenant-b").Replace(route.first)
+							exchanges = append(exchanges,
+								scopeReadExchange{path: route.path, filter: route.discovery, response: `{"items":[` + route.first + "," + foreign + `],"page":{"totalItems":3,"endCursor":"first"}}`},
+								scopeReadExchange{path: route.path, filter: route.discovery, after: "first", response: `{"items":[],"page":{"totalItems":3,"endCursor":"sparse"}}`},
+								scopeReadExchange{path: route.path, filter: route.discovery, after: "sparse", response: `{"items":[` + route.first + "," + route.second + `],"page":{"totalItems":3}}`},
+							)
+						}
+						full := limit == 0
+						wantKeys, wantPages := keys, pages
+						if !full {
+							wantKeys, wantPages = keys[:limit], pages[:3]
+						}
+						jobFilter := maps.Clone(route.jobs)
+						jobFilter["type"], jobFilter["tenantId"] = "cleanup", "tenant-a"
+						observed := 0
+						for i, page := range wantPages {
+							observed += len(page.rows)
+							exchanges = append(exchanges, scopeReadExchange{
+								path: "/v2/jobs/search", filter: jobFilter, from: i * batchSize, jobSize: batchSize,
+								response: fmt.Sprintf(`{"items":[%s],"page":{"totalItems":%d}}`, strings.Join(page.rows, ","), page.total),
+							})
+						}
+						run := func(verb string, mode ...string) string {
+							cfg := newScopeReadFixture(t, version, exchanges...)
+							args := []string{"--config", cfg, "--tenant", "tenant-a", "--no-indicator", verb, "job", "--type", "cleanup", "--batch-size", strconv.Itoa(batchSize)}
+							args = append(args, route.flags...)
+							if !full {
+								args = append(args, "--limit", strconv.Itoa(limit))
+							}
+							args = append(args, mode...)
+							encoded, err := json.Marshal(args)
+							require.NoError(t, err)
+							out, stderr, err := testx.RunCmdSubprocessInDirWithSeparateOutputs(t, "TestBulkCompletionAcceptanceHelper", "", map[string]string{"C8VOLT_BATCH_ARGS": string(encoded)}, "")
+							require.NoError(t, err, stderr)
+							require.Empty(t, stderr)
+							return out
+						}
+						require.Equal(t, strings.Join(wantKeys, "\n")+"\n", run("get", "--keys-only"))
+						if full {
+							require.Equal(t, "1000\n", run("get", "--total"))
+						}
+						envelope := decodeBulkCompletionEnvelope(t, run("update", "--complete", "--dry-run", "--quiet", "--json"))
+						require.Equal(t, "succeeded", envelope["outcome"])
+						payload := requireJSONObject(t, envelope["payload"])
+						require.Equal(t, "preview", payload["status"])
+						require.Equal(t, float64(len(wantPages)), payload["pageCount"])
+						require.Equal(t, float64(observed), payload["observedCount"])
+						reason := "exhausted"
+						if !full {
+							reason = "limit_reached"
+						}
+						require.Equal(t, reason, payload["completionReason"])
+						require.NotContains(t, payload, "outcomes")
+						candidates := payload["candidates"].([]any)
+						require.Len(t, candidates, len(wantKeys))
+						for i, key := range wantKeys {
+							candidate := requireJSONObject(t, candidates[i])
+							require.Equal(t, key, candidate["key"])
+							require.Equal(t, owners[key], candidate["processInstanceKey"])
+							require.NotContains(t, candidate, "processDefinitionKey")
+						}
+					})
+				}
+			})
+		}
 	}
 }

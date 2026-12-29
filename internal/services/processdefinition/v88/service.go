@@ -123,7 +123,7 @@ func (s *Service) SearchProcessDefinitionsPage(ctx context.Context, filter d.Pro
 	return d.ProcessDefinitionPage{
 		Items:         items,
 		Request:       pageReq,
-		OverflowState: pickProcessDefinitionOverflowState(payload.Page, pageReq, len(items)),
+		OverflowState: common.ProcessDefinitionPageOverflow(pageReq, len(items), payload.Page.TotalItems, toolx.Deref(payload.Page.HasMoreTotalItems, false), common.SearchPageTotalKnown(resp.Body)),
 		ReportedTotal: newProcessDefinitionReportedTotal(payload.Page),
 		EndCursor:     processDefinitionEndCursor(payload.Page),
 	}, nil
@@ -377,30 +377,6 @@ func newProcessDefinitionReportedTotal(page camundav88.SearchQueryPageResponse) 
 		kind = d.ProcessDefinitionReportedTotalKindLowerBound
 	}
 	return &d.ProcessDefinitionReportedTotal{Count: page.TotalItems, Kind: kind}
-}
-
-// pickProcessDefinitionOverflowState classifies whether a process-definition page can continue.
-func pickProcessDefinitionOverflowState(page camundav88.SearchQueryPageResponse, req d.ProcessDefinitionPageRequest, itemCount int) d.ProcessInstanceOverflowState {
-	if itemCount == 0 {
-		return d.ProcessInstanceOverflowStateNoMore
-	}
-	if req.After != "" {
-		if toolx.Deref(page.HasMoreTotalItems, false) {
-			return d.ProcessInstanceOverflowStateHasMore
-		}
-		return d.ProcessInstanceOverflowStateNoMore
-	}
-	visibleCount := int64(req.From) + int64(itemCount)
-	if page.TotalItems > visibleCount {
-		return d.ProcessInstanceOverflowStateHasMore
-	}
-	if toolx.Deref(page.HasMoreTotalItems, false) && req.Size > 0 && itemCount >= int(req.Size) {
-		return d.ProcessInstanceOverflowStateHasMore
-	}
-	if page.TotalItems == 0 {
-		return d.ProcessInstanceOverflowStateIndeterminate
-	}
-	return d.ProcessInstanceOverflowStateNoMore
 }
 
 // newProcessDefinitionSearchPageRequest builds the v8.8 page request, using cursor pagination when requested.

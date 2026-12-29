@@ -61,8 +61,20 @@ func isCompletionCommand(cmd *cobra.Command) bool {
 	return ok
 }
 
+// bypassRootBootstrap excludes utility/completion and exact local embed paths from remote setup.
 func bypassRootBootstrap(cmd *cobra.Command) bool {
-	return isUtilityCommand(cmd) || isCompletionCommand(cmd)
+	return isUtilityCommand(cmd) || isCompletionCommand(cmd) || isLocalEmbedCommand(cmd)
+}
+
+// isLocalEmbedCommand keeps local config resolution exclusive to canonical
+// listing/export leaves, including aliases resolved by Cobra.
+func isLocalEmbedCommand(cmd *cobra.Command) bool {
+	switch bootstrapCommandPath(cmd) {
+	case "embed list", "embed export":
+		return true
+	default:
+		return false
+	}
 }
 
 func hasHelpFlag(cmd *cobra.Command) bool {

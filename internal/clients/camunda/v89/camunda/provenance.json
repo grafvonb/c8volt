@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/camunda/camunda.git",
-  "tag": "8.9.28",
-  "commit": "2bfd882b69363aa4bbdab4ae2925c010b5100476",
+  "tag": "8.9.32",
+  "commit": "a2a5451d46bd1cf2b5a973c670f278a787f56055",
   "sourceSpec": "zeebe/gateway-protocol/src/main/proto/v2/rest-api.yaml",
   "sourceSpecSha256": "c721a2b6121d9e4b307d8c1de8478c00cef39a67f5195bc1c442991431c1870d",
   "transformations": [
@@ -31,8 +31,8 @@
     "redocly": "2.76.0",
     "oapi-codegen": "2.8.2"
   },
-  "preparedSpecSha256": "4f0a6838529de0dd9cfd0a041d59536396555c7d0cbb2b891543f9e545064c0c",
-  "generatedClientSha256": "62fedfcaf952fec94e48eede5d1100f2a13dc266f19ae226c94b4e36d225f876",
+  "preparedSpecSha256": "bc10ae6c10123448a89de251719adef90dbb419763d3145bff837582c9e8f02e",
+  "generatedClientSha256": "ec737de6772df270ec565c635540517c2c025ad015d56701a87ae485ba84d2fa",
   "generatorConfigSha256": "c7d6a1c3d3e122fd322f10fe14c9e5b8a865c7c0ad182b207ce43ef914390fe3",
-  "command": "bash api/refresh-clients.sh --target v89 --camunda-tag 8.9.28"
+  "command": "bash api/refresh-clients.sh --target v89 --camunda-tag 8.9.32"
 }

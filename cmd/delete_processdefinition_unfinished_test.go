@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,13 +59,12 @@ func TestDefinitionDeleteTerminalProcess(t *testing.T) {
 	resetProcessInstanceCommandGlobals()
 	root.SetOut(os.Stdout)
 	root.SetErr(nil)
-	commandPath := []string{"delete", "process-definition"}
-	if slices.Contains(args, "all-process-definitions") {
-		commandPath = []string{"ops", "purge", "all-process-definitions"}
+	command, _, err := root.Find(args)
+	require.NoError(t, err)
+	require.True(t, command == deleteProcessDefinitionCmd || command == opsPurgeAllProcessDefinitionsCmd, command.CommandPath())
+	if command == opsPurgeAllProcessDefinitionsCmd {
 		resetOpsPurgeAllProcessDefinitionsFlagState()
 	}
-	command, _, err := root.Find(commandPath)
-	require.NoError(t, err)
 	capture, err := os.Create(os.Getenv("C8VOLT_DEFINITION_STDERR"))
 	require.NoError(t, err)
 	// Only mirror prompts needed by the interactive runner. An asynchronous log

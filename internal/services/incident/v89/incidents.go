@@ -15,6 +15,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/httpc"
+	"github.com/grafvonb/c8volt/internal/services/incident/searchpaging"
 	"github.com/grafvonb/c8volt/internal/services/incident/waiter"
 	"github.com/grafvonb/c8volt/internal/services/incidentfilter"
 	"github.com/grafvonb/c8volt/toolx"
@@ -393,54 +394,32 @@ func newIncidentSearchErrorTypeFilter(errorType string) (*camundav89.IncidentErr
 	return newIncidentErrorTypeEqFilterPtr(camundav89.IncidentErrorTypeEnum(normalized))
 }
 
+// searchProcessInstanceIncidentsPages maps each scoped response before validating
+// raw continuation and applying the version's local filters.
 func (s *Service) searchProcessInstanceIncidentsPages(ctx context.Context, key string, filter *camundav89.IncidentFilter, errorMessage string) ([]d.ProcessInstanceIncidentDetail, error) {
-	const pageSize int32 = 1000
-	var out []d.ProcessInstanceIncidentDetail
-	for from := int32(0); ; {
-		page := newSearchQueryPageRequest(d.ProcessInstancePageRequest{From: from, Size: pageSize})
-		body := camundav89.SearchProcessInstanceIncidentsJSONRequestBody{
-			Page:   &page,
-			Filter: filter,
-		}
+	return searchpaging.SearchInstance(ctx, func(req d.IncidentPageRequest) (searchpaging.InstancePage, error) {
+		page := newIncidentSearchQueryPageRequest(req)
+		body := camundav89.SearchProcessInstanceIncidentsJSONRequestBody{Page: &page, Filter: filter}
 		resp, err := s.cc.SearchProcessInstanceIncidentsWithResponse(ctx, key, body)
 		if err != nil {
-			return nil, err
+			return searchpaging.InstancePage{}, err
 		}
 		payload, err := common.RequirePayload(resp.HTTPResponse, resp.Body, resp.JSON200)
 		if err != nil {
-			return nil, err
+			return searchpaging.InstancePage{}, err
 		}
-		out = append(out, filterIncidentDetailsByMessage(errorMessage, toolx.MapSlice(payload.Items, fromIncidentResult))...)
-		if !incidentSearchHasMore(payload.Page, from, len(payload.Items), pageSize) {
-			return out, nil
+		if !common.SearchPageTotalKnown(resp.Body) {
+			return searchpaging.InstancePage{}, fmt.Errorf("%w: missing process-instance incident search total", d.ErrMalformedResponse)
 		}
-		from += int32(len(payload.Items))
-	}
-}
-
-func filterIncidentDetailsByMessage(errorMessage string, items []d.ProcessInstanceIncidentDetail) []d.ProcessInstanceIncidentDetail {
-	out := make([]d.ProcessInstanceIncidentDetail, 0, len(items))
-	for _, item := range items {
-		if !incidentfilter.ErrorMessageContains(errorMessage, item.ErrorMessage) {
-			continue
-		}
-		out = append(out, item)
-	}
-	return out
-}
-
-func incidentSearchHasMore(page camundav89.SearchQueryPageResponse, from int32, itemCount int, pageSize int32) bool {
-	if itemCount == 0 && page.TotalItems > int64(from)+int64(pageSize) {
-		return true
-	}
-	if itemCount == 0 {
-		return false
-	}
-	visibleCount := int64(from) + int64(itemCount)
-	if page.TotalItems > visibleCount {
-		return true
-	}
-	return page.HasMoreTotalItems && itemCount >= int(pageSize)
+		return searchpaging.InstancePage{
+			Items:     toolx.MapSlice(payload.Items, fromIncidentResult),
+			Total:     payload.Page.TotalItems,
+			Capped:    payload.Page.HasMoreTotalItems,
+			EndCursor: toolx.Deref(payload.Page.EndCursor, ""),
+		}, nil
+	}, func(item d.ProcessInstanceIncidentDetail) bool {
+		return incidentfilter.ErrorMessageContains(errorMessage, item.ErrorMessage)
+	})
 }
 
 func incidentSearchOverflowState(page camundav89.SearchQueryPageResponse, req d.IncidentPageRequest, itemCount int) d.ProcessInstanceOverflowState {
@@ -492,16 +471,7 @@ func (s *Service) WaitForProcessInstanceIncidentsResolved(ctx context.Context, p
 	return waiter.WaitForProcessInstanceIncidentsResolved(ctx, s, s.cfg, s.log, processInstanceKey, incidentKeys, opts...)
 }
 
-// newSearchQueryPageRequest builds the v8.9 page request for incident lookups.
-func newSearchQueryPageRequest(pageReq d.ProcessInstancePageRequest) camundav89.SearchQueryPageRequest {
-	page := camundav89.SearchQueryPageRequest{}
-	_ = page.FromOffsetPagination(camundav89.OffsetPagination{
-		From:  &pageReq.From,
-		Limit: &pageReq.Size,
-	})
-	return page
-}
-
+// newIncidentSearchQueryPageRequest uses one wire pagination mode at a time.
 func newIncidentSearchQueryPageRequest(pageReq d.IncidentPageRequest) camundav89.SearchQueryPageRequest {
 	page := camundav89.SearchQueryPageRequest{}
 	if pageReq.After != "" {

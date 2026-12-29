@@ -135,8 +135,19 @@ func bindCommandLocalConfigFlags(v *viper.Viper, bindings *resolverBindings, fs 
 	v.SetDefault("app.backoff.multiplier", defaultBackoffMultiplier)
 }
 
+// retrieveAndNormalizeConfig preserves full resolution for existing callers.
 func retrieveAndNormalizeConfig(v *viper.Viper, bindings *resolverBindings) (*config.Config, error) {
-	cfg, err := config.ResolveEffectiveConfig(
+	return retrieveCommandConfig(v, bindings, false)
+}
+
+// retrieveCommandConfig shares source precedence while limiting decoding to
+// consumed local fields only for the two offline embedded commands.
+func retrieveCommandConfig(v *viper.Viper, bindings *resolverBindings, localEmbed bool) (*config.Config, error) {
+	resolve := config.ResolveEffectiveConfig
+	if localEmbed {
+		resolve = config.ResolveEffectiveLocalConfig
+	}
+	cfg, err := resolve(
 		v,
 		bindings.hasHigherPrecedenceSource,
 		func(activeProfile, key string) bool {
@@ -294,6 +305,12 @@ func hasEnvConfigByKeys(configKeys []string) bool {
 // resolveLocalCommandConfig shares configuration precedence without validating
 // remote credentials or creating HTTP/authentication services.
 func resolveLocalCommandConfig(cmd *cobra.Command, quiet, debug bool) (*viper.Viper, *resolverBindings, *config.Config, error) {
+	return resolveCommandConfig(cmd, quiet, debug, isLocalEmbedCommand(cmd))
+}
+
+// resolveCommandConfig also accepts isolated migration-reporting flags while
+// the original canonical leaf determines whether scoped decoding is appropriate.
+func resolveCommandConfig(cmd *cobra.Command, quiet, debug, localEmbed bool) (*viper.Viper, *resolverBindings, *config.Config, error) {
 	v := viper.New()
 	bindings, err := initViper(v, cmd)
 	if err != nil {
@@ -305,7 +322,7 @@ func resolveLocalCommandConfig(cmd *cobra.Command, quiet, debug bool) (*viper.Vi
 	case debug:
 		v.Set("log.level", "debug")
 	}
-	cfg, err := retrieveAndNormalizeConfig(v, bindings)
+	cfg, err := retrieveCommandConfig(v, bindings, localEmbed)
 	if err != nil {
 		if errors.Is(err, config.ErrProfileNotFound) {
 			return nil, nil, nil, normalizeBootstrapError(err)
@@ -315,12 +332,30 @@ func resolveLocalCommandConfig(cmd *cobra.Command, quiet, debug bool) (*viper.Vi
 	return v, bindings, cfg, nil
 }
 
+// localCommandContextBaseKey retains caller context for recovery after failed
+// bootstrap or diagnostic-only migration preparation.
+type localCommandContextBaseKey struct{}
+
+// resetLocalCommandContexts drops failed bootstrap/reporting contexts before
+// another invocation, without changing successful runners' context lifecycle.
+func resetLocalCommandContexts(cmd *cobra.Command) {
+	if ctx := cmd.Context(); ctx != nil {
+		if base, ok := ctx.Value(localCommandContextBaseKey{}).(context.Context); ok {
+			cmd.SetContext(base)
+		}
+	}
+	for _, child := range cmd.Commands() {
+		resetLocalCommandContexts(child)
+	}
+}
+
 // localCommandLogContext installs the configured logger on the effective stderr
 // destination. It performs no validation, logging, stdin reads or remote setup.
 func localCommandLogContext(cmd *cobra.Command, cfg *config.Config, v *viper.Viper, indicator bool) context.Context {
 	activityWriter := logging.NewActivityWriterEnabled(cmd.ErrOrStderr(), indicator)
 	cmd.Root().SetErr(activityWriter)
-	ctx := cfg.ToContextWithLogWriter(cmd.Context(), activityWriter)
+	ctx := context.WithValue(cmd.Context(), localCommandContextBaseKey{}, cmd.Context())
+	ctx = cfg.ToContextWithLogWriter(ctx, activityWriter)
 	ctx = logging.ToActivityContext(ctx, activityWriter)
 	return (configSourceDescription{loadedPath: v.ConfigFileUsed()}).ToContext(ctx)
 }

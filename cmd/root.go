@@ -42,11 +42,14 @@ then use ops playbooks for repair, retention, purge, and runtime analysis.
 
 Preview changes with --dry-run where supported. Use --auto-confirm for unattended
 execution and --json for scripts. See capabilities --json for command support.
-Known connection and authentication failures include guidance without --debug.`,
+Known connection and authentication failures include guidance without --debug.
+Authentication startup failures use the selected command's configured logger;
+credentials and transport details stay out of normal and verbose diagnostics.`,
 	Example: `  c8volt config test-connection
   c8volt get process-instance --state active --limit 10
   c8volt ops repair incident --key <incident-key> --dry-run`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		resetLocalCommandContexts(cmd)
 		cmd.SetContext(context.WithValue(cmd.Context(), migrationPreRunKey{}, true))
 		if hasHelpFlag(cmd) {
 			return nil
@@ -62,6 +65,9 @@ Known connection and authentication failures include guidance without --debug.`,
 		tenantProvenance := tenantOverrideProvenanceFromConfig(v, bindings, cfg)
 		ctx := localCommandLogContext(cmd, cfg, v, indicatorEnabled(cmd, cfg))
 		ctx = tenantProvenance.ToContext(ctx)
+		// Remote setup may fail eagerly; its diagnostic still needs this leaf's
+		// configured logger, exit policy and tenant provenance.
+		cmd.SetContext(ctx)
 		log, err := logging.FromContext(ctx)
 		if err != nil {
 			return silenceUsageForError(cmd, bootstrapLocalPrecondition(fmt.Errorf("retrieve logger from context: %w", err)))
@@ -84,6 +90,8 @@ Known connection and authentication failures include guidance without --debug.`,
 			}
 		}
 		if bypassRootBootstrap(cmd) {
+			// Recovery tracking applies only to failed preparation.
+			ctx = context.WithValue(ctx, localCommandContextBaseKey{}, nil)
 			cmd.SetContext(ctx)
 			return nil
 		}
@@ -106,6 +114,8 @@ Known connection and authentication failures include guidance without --debug.`,
 		if err != nil {
 			return silenceUsageForError(cmd, err)
 		}
+		// Successful runners retain their existing command-owned context lifecycle.
+		ctx = context.WithValue(ctx, localCommandContextBaseKey{}, nil)
 		cmd.SetContext(ctx)
 
 		return nil
@@ -153,7 +163,7 @@ func validationCommandPath(cmd *cobra.Command) string {
 	return strings.TrimSpace(strings.TrimPrefix(path, root.Name()))
 }
 
-// Execute preserves the selected leaf for locally prepared migration failures.
+// Execute preserves the selected leaf and its prepared reporting context on failure.
 func Execute() {
 	rootCmd.SetOut(os.Stdout)
 	rootCmd.SetErr(os.Stderr)
@@ -163,11 +173,7 @@ func Execute() {
 	}
 	leaf, err := executeCommandWithMigrationContext(rootCmd, args)
 	if err != nil {
-		if _, prepared := err.(*migrationReportingError); prepared {
-			handleBootstrapError(leaf, err)
-		} else {
-			handleBootstrapError(rootCmd, err)
-		}
+		handleBootstrapError(leaf, err)
 	}
 }
 

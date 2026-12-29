@@ -19,6 +19,7 @@ import (
 	"github.com/grafvonb/c8volt/internal/services"
 	"github.com/grafvonb/c8volt/internal/services/common"
 	"github.com/grafvonb/c8volt/internal/services/httpc"
+	"github.com/grafvonb/c8volt/internal/services/processinstance/searchpaging"
 	pitraversal "github.com/grafvonb/c8volt/internal/services/processinstance/traversal"
 	"github.com/grafvonb/c8volt/internal/services/processinstance/waiter"
 	"github.com/grafvonb/c8volt/internal/services/processinstance/walker"
@@ -174,8 +175,15 @@ func (s *Service) GetProcessInstance(ctx context.Context, key string, opts ...se
 	return fromProcessInstanceResult(*payload), nil
 }
 
+// GetDirectChildrenOfProcessInstance uses exhaustive child discovery when a caller needs frozen membership.
 func (s *Service) GetDirectChildrenOfProcessInstance(ctx context.Context, key string, opts ...services.CallOption) ([]d.ProcessInstance, error) {
-	_ = services.ApplyCallOptions(opts)
+	if services.ApplyCallOptions(opts).RequireExplicitProcessInstanceContinuation {
+		items, err := searchpaging.CollectChildren(ctx, s, key, opts...)
+		if err != nil {
+			return items, fmt.Errorf("search child process instances: %w", err)
+		}
+		return items, nil
+	}
 	resp, err := s.SearchForProcessInstances(ctx, d.ProcessInstanceFilter{ParentKey: key}, 1000, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("search child process instances: %w", err)
@@ -340,12 +348,23 @@ func (s *Service) SearchForProcessInstancesPage(ctx context.Context, filter d.Pr
 		return d.ProcessInstancePage{}, err
 	}
 
+	cursor := processInstanceEndCursor(result.Page)
+	overflow := pickProcessInstanceOverflowState(result.Page, pageReq, len(result.Items))
+	reportedTotal := pickProcessInstanceReportedTotal(result.Page, len(result.Items))
+	if cCfg.RequireExplicitProcessInstanceContinuation {
+		if !common.SearchPageTotalKnown(resp.Body) || result.Page.TotalItems < 0 {
+			overflow, reportedTotal = d.ProcessInstanceOverflowStateIndeterminate, nil
+		} else {
+			overflow = common.ProcessInstanceScopePageOverflow(pageReq, len(result.Items), result.Page.TotalItems, result.Page.HasMoreTotalItems, cursor)
+		}
+	}
+
 	return d.ProcessInstancePage{
 		Items:         toolx.MapSlice(result.Items, fromProcessInstanceResult),
 		Request:       pageReq,
-		OverflowState: pickProcessInstanceOverflowState(result.Page, pageReq, len(result.Items)),
-		ReportedTotal: pickProcessInstanceReportedTotal(result.Page, len(result.Items)),
-		EndCursor:     processInstanceEndCursor(result.Page),
+		OverflowState: overflow,
+		ReportedTotal: reportedTotal,
+		EndCursor:     cursor,
 	}, nil
 }
 
@@ -466,16 +485,25 @@ func endDateExistsFilter(filter d.ProcessInstanceFilter) *bool {
 // CancelProcessInstance applies the configured precheck, escalates active child
 // cancellation to its root, and submits cancellation. Unless NoWait is set, it
 // discovers and confirms the family, annotating failures after accepted submission.
+// CancelProcessInstance cancels a tree and retains POST evidence for approved purge roots.
 func (s *Service) CancelProcessInstance(ctx context.Context, key string, opts ...services.CallOption) (d.CancelResponse, []d.ProcessInstance, error) {
 	cCfg := services.ApplyCallOptions(opts)
 	var pis []d.ProcessInstance
-	if !cCfg.NoStateCheck {
+	approvedRoot, rootApproved := cCfg.PurgeCancellationRoots[key]
+	if cCfg.PurgeCancellationRoots != nil && (!rootApproved || approvedRoot.ParentKey != "") {
+		return d.CancelResponse{}, nil, fmt.Errorf("%w: process instance is outside approved purge roots", d.ErrPrecondition)
+	}
+	if !cCfg.NoStateCheck || rootApproved {
 		s.log.Debug(fmt.Sprintf("pi %s cancel precheck; loading state and parent", key))
 		st, pi, err := s.GetProcessInstanceStateByKey(ctx, key, opts...)
 		if err != nil {
 			if errors.Is(err, d.ErrNotFound) {
 				st = d.StateAbsent
 			} else {
+				return d.CancelResponse{}, nil, err
+			}
+		} else if rootApproved {
+			if err := common.ValidatePurgeProcessInstanceObservation(approvedRoot, pi); err != nil {
 				return d.CancelResponse{}, nil, err
 			}
 		}
@@ -530,24 +558,36 @@ func (s *Service) CancelProcessInstance(ctx context.Context, key string, opts ..
 	}
 
 	s.log.Debug(fmt.Sprintf("cancelling pi %s", key))
+	var result d.CancelResponse
+	var attempts int
 	resp, err := services.RetryCamundaMutation(ctx, s.log, "cancel pi", func(ctx context.Context) (*camundav89.CancelProcessInstanceResponse, *http.Response, []byte, error) {
+		attempts++
 		resp, err := s.cc.CancelProcessInstanceWithResponse(ctx, key, camundav89.CancelProcessInstanceJSONRequestBody{})
 		if resp == nil {
 			return resp, nil, nil, err
 		}
 		return resp, resp.HTTPResponse, resp.Body, err
 	})
+	// A local rate wait stops retries without sending the last attempt.
+	result.PostAttempted = rootApproved && (attempts > 1 || attempts == 1 && !httpc.IsRequestRateWaitError(err))
 	if err != nil {
-		return d.CancelResponse{}, nil, err
+		return result, nil, err
+	}
+	if rootApproved {
+		result.StatusCode = resp.StatusCode()
+		result.Status = resp.Status()
 	}
 	if err = httpc.HttpStatusErr(resp.HTTPResponse, resp.Body); err != nil {
-		return d.CancelResponse{}, nil, err
+		if rootApproved {
+			err = common.MarkPurgeRootCancellationRequestFailure(key, err)
+		}
+		return result, nil, err
 	}
 	common.VerboseLog(ctx, cCfg, s.log, fmt.Sprintf("pi cancellation submitted: root=%s accepted=true", key))
 	if !cCfg.NoWait {
 		keys, _, _, err := s.Family(ctx, key, opts...)
 		if err != nil {
-			return d.CancelResponse{}, nil, common.NewProcessInstanceCancellationDiscoveryFailure(key, fmt.Errorf("cancel family: %w", err))
+			return result, nil, common.NewProcessInstanceCancellationDiscoveryFailure(key, fmt.Errorf("cancel family: %w", err))
 		}
 		s.infoProcessInstanceDetail(cCfg, fmt.Sprintf("waiting for pi %s cancel", key))
 		states := []d.State{d.StateCompleted, d.StateCanceled, d.StateTerminated, d.StateAbsent}
@@ -555,17 +595,16 @@ func (s *Service) CancelProcessInstance(ctx context.Context, key string, opts ..
 		waitTimeout := common.EffectiveProcessInstanceWaitTimeout(ctx, s.cfg.App.Backoff.Timeout)
 		if _, err = waiter.WaitForProcessInstancesState(ctx, s, s.cfg, s.log, keys, states, len(keys), opts...); err != nil {
 			cause := fmt.Errorf("cancel wait: %w", err)
-			return d.CancelResponse{}, nil, common.NewProcessInstanceCancellationConfirmationFailure("cancel", key, keys, waitTimeout, cause)
+			return result, nil, common.NewProcessInstanceCancellationConfirmationFailure("cancel", key, keys, waitTimeout, cause)
 		}
 		s.infoProcessInstanceDetail(cCfg, fmt.Sprintf("pi %s canceled", key))
 	} else {
 		s.infoProcessInstanceDetail(cCfg, fmt.Sprintf("pi %s cancel requested; no-wait", key))
 	}
-	return d.CancelResponse{
-		Ok:         true,
-		StatusCode: resp.StatusCode(),
-		Status:     resp.Status(),
-	}, pis, nil
+	result.Ok = true
+	result.StatusCode = resp.StatusCode()
+	result.Status = resp.Status()
+	return result, pis, nil
 }
 
 // GetProcessInstanceStateByKey returns the instance state and supporting instance
@@ -672,7 +711,9 @@ func (s *Service) DeleteProcessInstanceExact(ctx context.Context, key string, op
 				return d.DeleteResponse{MutationSubmitted: submitted}, err
 			}
 		} else {
-			logging.InfoIfVerbose(fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key), s.log, cCfg.Verbose)
+			if cCfg.Verbose {
+				s.infoProcessInstanceDetail(cCfg, fmt.Sprintf("pi %s delete blocked; state not terminal, use --force", key))
+			}
 			return d.DeleteResponse{StatusCode: http.StatusConflict}, nil
 		}
 	}

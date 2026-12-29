@@ -102,13 +102,18 @@ func newBusinessIDRepairFixture(t *testing.T, empty bool, failure string) (*busi
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&b))
 			require.Equal(t, "tenant-a", b.Filter["tenantId"])
 			items := []map[string]any{}
-			if failure != "no-incidents" && !(failure == "first-empty" && key == "101") {
+			replayedIncident := failure != "no-incidents" && !(failure == "first-empty" && key == "101")
+			if replayedIncident {
 				items = append(items, incident("2"+key, key, "ACTIVE"), incident("2"+key, key, "ACTIVE"), incident("old"+key, key, "RESOLVED"), incident("foreign", "other", "ACTIVE"))
 			}
 			if f.approved.Load() {
 				items = append(items, incident("new"+key, key, "ACTIVE"))
 			}
-			encode(map[string]any{"items": items, "page": map[string]any{"totalItems": len(items), "hasMoreTotalItems": false}})
+			total := len(items)
+			if replayedIncident {
+				total--
+			}
+			encode(map[string]any{"items": items, "page": map[string]any{"totalItems": total, "hasMoreTotalItems": false}})
 			return
 		}
 		if r.Method == http.MethodPut || r.Method == http.MethodPatch || strings.HasSuffix(path, "/resolution") {

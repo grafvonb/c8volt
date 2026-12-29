@@ -128,11 +128,26 @@ type ProcessDefinitionSearchPageStep struct {
 // ProcessDefinitionSearchPageVisitor observes selected pages during service-owned traversal.
 type ProcessDefinitionSearchPageVisitor func(ProcessDefinitionSearchPageStep) (ProcessDefinitionSearchPageAction, error)
 
-// ProcessDefinitionSearchPagesResult captures a full or caller-stopped process-definition discovery.
+// ProcessDefinitionSearchCompletion records the evidence for why traversal ended.
+type ProcessDefinitionSearchCompletion string
+
+const (
+	// ProcessDefinitionSearchCompletionExhausted means the backend proved there are no more pages.
+	ProcessDefinitionSearchCompletionExhausted ProcessDefinitionSearchCompletion = "exhausted"
+	// ProcessDefinitionSearchCompletionLimitReached means a caller limit ended traversal.
+	ProcessDefinitionSearchCompletionLimitReached ProcessDefinitionSearchCompletion = "limit_reached"
+	// ProcessDefinitionSearchCompletionVisitorStopped means the visitor ended traversal early.
+	ProcessDefinitionSearchCompletionVisitorStopped ProcessDefinitionSearchCompletion = "visitor_stopped"
+	// ProcessDefinitionSearchCompletionIncomplete retains observations from an unsuccessful traversal.
+	ProcessDefinitionSearchCompletionIncomplete ProcessDefinitionSearchCompletion = "incomplete"
+)
+
+// ProcessDefinitionSearchPagesResult retains observed definitions and completion evidence.
 type ProcessDefinitionSearchPagesResult struct {
-	Items []ProcessDefinition
-	Limit int32
-	Pages int32
+	Items      []ProcessDefinition
+	Limit      int32
+	Pages      int32
+	Completion ProcessDefinitionSearchCompletion
 }
 
 // ProcessDefinitionWatchSnapshotRequest selects one complete process-definition

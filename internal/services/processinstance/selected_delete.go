@@ -11,6 +11,7 @@ import (
 
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	"github.com/grafvonb/c8volt/internal/services/httpc"
 	"github.com/grafvonb/c8volt/toolx"
 	"github.com/grafvonb/c8volt/toolx/pool"
 )
@@ -28,6 +29,18 @@ func ExecuteProcessInstanceDeletionPlan(ctx context.Context, api API, plan d.Pro
 // ExecuteProcessInstanceFrozenDeletion shares exact-member execution with operation-owned cleanup plans.
 // The caller validates original selection and eligibility; this boundary validates the frozen graph and action states.
 func ExecuteProcessInstanceFrozenDeletion(ctx context.Context, api API, families []d.ProcessInstanceMutationFamily, wantedWorkers int, opts ...services.CallOption) (d.ProcessInstanceDeletionResult, error) {
+	return executeProcessInstanceFrozenDeletion(ctx, api, families, wantedWorkers, false, opts...)
+}
+
+// ExecuteProcessInstanceStoppedHistoryDeletion deletes history from a refreshed
+// approved graph. Proven-absent members retain their place in the graph.
+func ExecuteProcessInstanceStoppedHistoryDeletion(ctx context.Context, api API, families []d.ProcessInstanceMutationFamily, wantedWorkers int, opts ...services.CallOption) (d.ProcessInstanceDeletionResult, error) {
+	return executeProcessInstanceFrozenDeletion(ctx, api, families, wantedWorkers, true, opts...)
+}
+
+// executeProcessInstanceFrozenDeletion validates every family before any worker
+// starts. The stopped-history path cannot use force to recover from a conflict.
+func executeProcessInstanceFrozenDeletion(ctx context.Context, api API, families []d.ProcessInstanceMutationFamily, wantedWorkers int, stoppedHistory bool, opts ...services.CallOption) (d.ProcessInstanceDeletionResult, error) {
 	result := d.ProcessInstanceDeletionResult{}
 	if err := ValidateProcessInstanceDeletionFamilies(families); err != nil {
 		return result, err
@@ -40,20 +53,50 @@ func ExecuteProcessInstanceFrozenDeletion(ctx context.Context, api API, families
 		return result, nil
 	}
 	// Inspect observations themselves; callers cannot bypass force by clearing preview counts.
-	if !cfg.Force {
+	if stoppedHistory || !cfg.Force {
 		for _, family := range families {
 			for _, item := range family.Items {
 				if !item.State.IsTerminal() {
+					if stoppedHistory {
+						return result, fmt.Errorf("%w: approved process-instance history requires terminal state or confirmed absence", d.ErrPrecondition)
+					}
 					return result, fmt.Errorf("%w: nonterminal affected process instances require --force", d.ErrPrecondition)
 				}
 			}
 		}
 	}
 	executionOpts := append(slices.Clone(opts), services.WithIgnoreTenant())
+	const historyPhase = "delete"
+	const historyResource = "process-instance tree(s)"
+	var historyTotal int
+	if stoppedHistory {
+		executionOpts = append(executionOpts, func(cfg *services.CallCfg) { cfg.Force = false })
+		for _, family := range families {
+			if slices.ContainsFunc(family.Items, func(item d.ProcessInstance) bool { return !item.State.EqualsIgnoreCase(d.StateAbsent) }) {
+				historyTotal++
+			}
+		}
+		if cfg.Progress != nil && historyTotal > 0 {
+			total := historyTotal
+			cfg.Progress(d.OpsProgressEvent{Kind: d.OpsProgressEventKindStage, Stage: &d.OpsStageProgress{
+				Phase: historyPhase, CoreResource: historyResource, Total: &total,
+			}})
+		}
+	}
 	workers := toolx.DetermineNoOfWorkers(len(families), wantedWorkers, cfg.NoWorkerLimit)
 	slots, err := pool.ExecuteSlice[d.ProcessInstanceMutationFamily, *d.ProcessInstanceDeletionResult](ctx, families, workers, cfg.FailFast, func(ctx context.Context, family d.ProcessInstanceMutationFamily, _ int) (*d.ProcessInstanceDeletionResult, error) {
 		familyResult := &d.ProcessInstanceDeletionResult{Roots: []d.Reporter{{Key: family.RootKey}}}
-		for _, key := range frozenDeletionOrder(family) {
+		if stoppedHistory && cfg.Progress != nil {
+			defer func() {
+				if len(familyResult.Members) > 0 {
+					reportProcessInstanceBulkCompletion(cfg.Progress, d.OpsCompletionProgress{
+						Phase: historyPhase, CoreResource: historyResource, Total: historyTotal, Identity: family.RootKey,
+						Disposition: processInstanceCompletionDisposition(familyResult.Roots[0].Ok, cfg.NoWait),
+					})
+				}
+			}()
+		}
+		for _, key := range frozenDeletionOrder(family, stoppedHistory) {
 			if err := ctx.Err(); err != nil {
 				return familyResult, err
 			}
@@ -62,7 +105,11 @@ func ExecuteProcessInstanceFrozenDeletion(ctx context.Context, api API, families
 			report := d.Reporter{Key: key, Ok: response.Ok && err == nil, StatusCode: response.StatusCode, Status: response.Status}
 			familyResult.Members = append(familyResult.Members, report)
 			if err == nil && !report.Ok {
-				err = fmt.Errorf("%w: planned deletion was rejected", d.ErrPrecondition)
+				cause := d.ErrPrecondition
+				if stoppedHistory && response.StatusCode >= 400 {
+					cause = httpc.MapHTTPToDomain(response.StatusCode)
+				}
+				err = fmt.Errorf("%w: planned deletion was rejected", cause)
 			}
 			if err != nil {
 				familyResult.Roots[0].StatusCode = response.StatusCode
@@ -91,21 +138,24 @@ func ExecuteProcessInstanceFrozenDeletion(ctx context.Context, api API, families
 	return result, err
 }
 
-// frozenDeletionOrder derives stable postorder from reviewed parents, retaining sibling traversal order.
-func frozenDeletionOrder(family d.ProcessInstanceMutationFamily) []string {
-	children := make(map[string][]string, len(family.Items))
-	for _, item := range family.Items {
-		children[item.ParentKey] = append(children[item.ParentKey], item.Key)
+// frozenDeletionOrder derives stable postorder through every reviewed parent,
+// including absent nodes whose descendants may still need deletion.
+func frozenDeletionOrder(family d.ProcessInstanceMutationFamily, skipAbsent bool) []string {
+	children := make(map[string][]d.ProcessInstance, len(family.Items))
+	for _, item := range family.Items[1:] {
+		children[item.ParentKey] = append(children[item.ParentKey], item)
 	}
 	ordered := make([]string, 0, len(family.Keys))
-	var visit func(string)
-	visit = func(key string) {
-		for _, child := range children[key] {
+	var visit func(d.ProcessInstance)
+	visit = func(item d.ProcessInstance) {
+		for _, child := range children[item.Key] {
 			visit(child)
 		}
-		ordered = append(ordered, key)
+		if !skipAbsent || !item.State.EqualsIgnoreCase(d.StateAbsent) {
+			ordered = append(ordered, item.Key)
+		}
 	}
-	visit(family.RootKey)
+	visit(family.Items[0])
 	return ordered
 }
 

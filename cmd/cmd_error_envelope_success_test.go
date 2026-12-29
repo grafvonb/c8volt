@@ -136,6 +136,7 @@ func TestCommandErrorEnvelopeSuccess(t *testing.T) {
 		human, stderr := executeRootWithSeparateOutputsForTest(t, "--config", cfgPath, "embed", "list")
 		require.Empty(t, stderr)
 		require.Contains(t, human, "C89_SimpleUserTask.bpmn")
+		require.Contains(t, human, "C89_SimpleUserTaskWithCancelingLsnr.bpmn")
 		require.NotContains(t, human, "C88_")
 
 		stdout, stderr := executeRootWithSeparateOutputsForTest(t, "--config", cfgPath, "--json", "embed", "list")
@@ -143,7 +144,13 @@ func TestCommandErrorEnvelopeSuccess(t *testing.T) {
 		envelope := requireSingleJSONObjectDocument(t, stdout)
 		require.Equal(t, string(OutcomeSucceeded), envelope["outcome"])
 		require.Equal(t, "embed list", envelope["command"])
-		require.NotEmpty(t, requireJSONItems(t, envelope["payload"], 8))
+		items := requireJSONItems(t, envelope["payload"], 9)
+		require.Contains(t, items, "C89_SimpleUserTaskWithCancelingLsnr.bpmn")
+		for _, item := range items {
+			name, ok := item.(string)
+			require.True(t, ok)
+			require.True(t, strings.HasPrefix(name, "C89_"), "unexpected embedded file: %q", name)
+		}
 		require.NotContains(t, envelope, "tenantContext")
 	})
 

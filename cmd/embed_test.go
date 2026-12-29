@@ -26,6 +26,7 @@ func TestEmbedListHelp_DocumentsReadOnlyDiscoveryExamples(t *testing.T) {
 	require.Contains(t, output, "List bundled BPMN fixture files for the configured Camunda version")
 	require.Contains(t, output, "c8volt embed list --with-paths")
 	require.Contains(t, output, "c8volt --json embed list")
+	require.Contains(t, output, "Runs locally without authentication or a gateway connection")
 }
 
 func TestEmbedListCommand_FiltersFilesForConfiguredCamundaVersion(t *testing.T) {
@@ -48,6 +49,7 @@ func TestEmbedListCommand_DetailsFiltersFilesForConfiguredCamundaVersion(t *test
 	output := executeRootForTest(t, "--config", cfgPath, "embed", "list", "--with-paths")
 
 	require.Contains(t, output, "processdefinitions/C89_SimpleUserTask.bpmn")
+	require.Contains(t, output, "processdefinitions/C89_SimpleUserTaskWithCancelingLsnr.bpmn")
 	require.Contains(t, output, "processdefinitions/C89_MultipleSubProcessesParent.bpmn")
 	require.NotContains(t, output, "processdefinitions/C88_")
 }
@@ -67,12 +69,14 @@ func TestEmbedListCommand_V810UsesNativeProductionFixtures(t *testing.T) {
 		"processdefinitions/C810_SimpleParentWithIncidentSubprocess.bpmn",
 		"processdefinitions/C810_SimpleServiceTask.bpmn",
 		"processdefinitions/C810_SimpleUserTask.bpmn",
+		"processdefinitions/C810_SimpleUserTaskWithCancelingLsnr.bpmn",
 		"processdefinitions/C810_SimpleUserTaskWithIncident.bpmn",
 	}, "\n"), strings.TrimSpace(output))
 	require.NotContains(t, output, "processdefinitions/C88_")
 	require.NotContains(t, output, "processdefinitions/C89_")
 }
 
+// TestEmbedExportHelp_DocumentsSelectionWorkflow describes offline selection and local validation.
 func TestEmbedExportHelp_DocumentsSelectionWorkflow(t *testing.T) {
 	output := executeRootForTest(t, "embed", "export", "--help")
 
@@ -80,6 +84,8 @@ func TestEmbedExportHelp_DocumentsSelectionWorkflow(t *testing.T) {
 	require.Contains(t, output, "Use --all for the configured Camunda version")
 	require.Contains(t, output, "c8volt embed export --all --out ./fixtures")
 	require.Contains(t, output, "quote patterns in the shell like zsh")
+	require.Contains(t, output, "remote-only settings are ignored")
+	require.Contains(t, output, "valid profile, Camunda version, and logging settings")
 }
 
 // Verifies embed deploy keeps --run as a creation shortcut without adding state expectation flags.
@@ -87,6 +93,8 @@ func TestEmbedDeployHelp_DocumentsRunWithoutExpectationFlags(t *testing.T) {
 	output := executeRootForTest(t, "embed", "deploy", "--help")
 
 	require.Contains(t, output, "Add --run to start one process instance")
+	require.Contains(t, output, "--file C810_SimpleUserTask.bpmn")
+	require.Contains(t, output, "Full embedded paths from `embed list --with-paths` also work")
 	require.Contains(t, output, "--all-tenants is not supported because")
 	require.Contains(t, output, "--run")
 	require.NotContains(t, output, "--expected-status")
@@ -123,48 +131,102 @@ func TestEmbedExportCommand_FileSelectionCanStillExportOtherVersions(t *testing.
 
 // TestEmbedDeployCommand_RegressionPreservesSelectedFixtureDeployOnly preserves the existing command contract with advisory-aware fixtures.
 func TestEmbedDeployCommand_RegressionPreservesSelectedFixtureDeployOnly(t *testing.T) {
-	resetEmbedCommandStateForTest()
-	var sawDeploy bool
+	for _, tc := range []struct {
+		name string
+		file string
+	}{
+		{name: "filename from embed list", file: "C89_MultipleSubProcessesParent.bpmn"},
+		{name: "full embedded path", file: "processdefinitions/C89_MultipleSubProcessesParent.bpmn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetEmbedCommandStateForTest()
+			var sawDeploy bool
 
-	srv := newIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveVersionCheckTopology(w, r, "8.9") {
-			return
-		}
-
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/deployments":
-			sawDeploy = true
-			reader, err := r.MultipartReader()
-			require.NoError(t, err)
-			for {
-				part, err := reader.NextPart()
-				require.NoError(t, err)
-				if part.FormName() != "resources" {
-					continue
+			srv := newIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveVersionCheckTopology(w, r, "8.9") {
+					return
 				}
-				_, params, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
-				require.NoError(t, err)
-				require.Equal(t, "processdefinitions/C89_MultipleSubProcessesParent.bpmn", params["filename"])
-				break
+
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/v2/deployments":
+					sawDeploy = true
+					reader, err := r.MultipartReader()
+					require.NoError(t, err)
+					for {
+						part, err := reader.NextPart()
+						require.NoError(t, err)
+						if part.FormName() != "resources" {
+							continue
+						}
+						_, params, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+						require.NoError(t, err)
+						require.Equal(t, "processdefinitions/C89_MultipleSubProcessesParent.bpmn", params["filename"])
+						break
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"deploymentKey":"deployment-188","tenantId":"<default>","deployments":[{"processDefinition":{"processDefinitionId":"C89_MultipleSubProcessesParent","processDefinitionKey":"188001","processDefinitionVersion":1,"resourceName":"processdefinitions/C89_MultipleSubProcessesParent.bpmn","tenantId":"<default>"}}]}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/v2/process-definitions/188001":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"processDefinitionId":"C89_MultipleSubProcessesParent","processDefinitionKey":"188001","processDefinitionVersion":1,"resourceName":"processdefinitions/C89_MultipleSubProcessesParent.bpmn","tenantId":"<default>"}`))
+				default:
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			cfgPath := writeTestConfigForVersion(t, srv.URL, "8.9")
+
+			output, err := testx.RunCmdSubprocess(t, "TestEmbedDeployCommand_RegressionPreservesSelectedFixtureDeployOnlyHelper", map[string]string{
+				"C8VOLT_TEST_CONFIG":     cfgPath,
+				"C8VOLT_TEST_EMBED_FILE": tc.file,
+			})
+			require.NoError(t, err, string(output))
+			require.True(t, sawDeploy)
+		})
+	}
+}
+
+func TestEmbedDeployCommand_RejectsMissingFilenameBeforeDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{name: "missing filename", files: []string{"MISSING.bpmn"}, want: `embedded file "MISSING.bpmn" not found`},
+		{name: "missing full path", files: []string{"processdefinitions/MISSING.bpmn"}, want: `embedded file "processdefinitions/MISSING.bpmn" not found`},
+		{name: "missing after valid filename", files: []string{"C89_SimpleUserTask.bpmn", "MISSING.bpmn"}, want: `embedded file "MISSING.bpmn" not found`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetEmbedCommandStateForTest()
+			var requests testx.SafeSlice[string]
+			srv := newIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveVersionCheckTopology(w, r, "8.9") {
+					return
+				}
+				requests.Append(r.Method + " " + r.URL.Path)
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}))
+			t.Cleanup(srv.Close)
+			args := []string{"--config", writeTestConfigForVersion(t, srv.URL, "8.9"), "embed", "deploy"}
+			for _, file := range tc.files {
+				args = append(args, "--file", file)
 			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"deploymentKey":"deployment-188","tenantId":"<default>","deployments":[{"processDefinition":{"processDefinitionId":"C89_MultipleSubProcessesParent","processDefinitionKey":"188001","processDefinitionVersion":1,"resourceName":"processdefinitions/C89_MultipleSubProcessesParent.bpmn","tenantId":"<default>"}}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/process-definitions/188001":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"processDefinitionId":"C89_MultipleSubProcessesParent","processDefinitionKey":"188001","processDefinitionVersion":1,"resourceName":"processdefinitions/C89_MultipleSubProcessesParent.bpmn","tenantId":"<default>"}`))
-		default:
-			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
-		}
-	}))
-	t.Cleanup(srv.Close)
+			output, err := testx.RunCmdSubprocess(t, "TestEmbedDeployCommand_RejectsMissingFilenameBeforeDeploymentHelper", map[string]string{
+				"C8VOLT_TEST_ROOT_ARGS": marshalRootArgsForEnv(t, args),
+			})
+			require.Error(t, err)
+			exitErr, ok := err.(*exec.ExitError)
+			require.True(t, ok)
+			require.Equal(t, exitcode.InvalidArgs, exitErr.ExitCode())
+			require.Contains(t, string(output), tc.want)
+			require.Contains(t, string(output), "embed list")
+			require.Empty(t, requests.Snapshot())
+		})
+	}
+}
 
-	cfgPath := writeTestConfigForVersion(t, srv.URL, "8.9")
-
-	output, err := testx.RunCmdSubprocess(t, "TestEmbedDeployCommand_RegressionPreservesSelectedFixtureDeployOnlyHelper", map[string]string{
-		"C8VOLT_TEST_CONFIG": cfgPath,
-	})
-	require.NoError(t, err, string(output))
-	require.True(t, sawDeploy)
+func TestEmbedDeployCommand_RejectsMissingFilenameBeforeDeploymentHelper(t *testing.T) {
+	executeRootHelperFromArgsEnv(t, "C8VOLT_TEST_ROOT_ARGS")
 }
 
 // TestEmbedDeployCommand_AllTenantsRejectsBeforeEmbeddedOrRequestWork proves
@@ -271,7 +333,7 @@ func TestEmbedDeployCommand_RegressionPreservesSelectedFixtureDeployOnlyHelper(t
 	root.SetArgs([]string{
 		"--config", os.Getenv("C8VOLT_TEST_CONFIG"),
 		"embed", "deploy",
-		"--file", "processdefinitions/C89_MultipleSubProcessesParent.bpmn",
+		"--file", os.Getenv("C8VOLT_TEST_EMBED_FILE"),
 	})
 	root.SetOut(os.Stdout)
 	root.SetErr(os.Stderr)

@@ -52,7 +52,8 @@ func observeJob(ctx context.Context, key, lastState string, phase d.CompletionOb
 
 // reconcile reads within the existing timeout/backoff budget. Missing or stale reads
 // cannot change submission evidence, and no-wait permits only the first read.
-func reconcile(ctx context.Context, out d.CompletionOutcome, backoff config.BackoffConfig, get func(context.Context, string, ...services.CallOption) (d.Job, error), noWait bool, opts ...services.CallOption) (d.CompletionOutcome, error) {
+// Purge listener reconciliation also requires the original owner, kind and event.
+func reconcile(ctx context.Context, out d.CompletionOutcome, backoff config.BackoffConfig, get func(context.Context, string, ...services.CallOption) (d.Job, error), matchesListener func(d.Job) bool, noWait bool, opts ...services.CallOption) (d.CompletionOutcome, error) {
 	_ = backoff.Normalize()
 	readCtx, cancel := context.WithTimeout(ctx, backoff.Timeout)
 	defer cancel()
@@ -65,7 +66,13 @@ func reconcile(ctx context.Context, out d.CompletionOutcome, backoff config.Back
 		job, observation, err := observeJob(readCtx, out.Candidate.Key, out.Observation.State, d.CompletionPhaseReconciliation, get, opts...)
 		out.Observation = observation
 		lastErr = err
+		if matchesListener != nil && errors.Is(err, d.ErrMalformedResponse) {
+			return out, err
+		}
 		if err == nil {
+			if matchesListener != nil && !matchesListener(job) {
+				return rejectChangedListener(out)
+			}
 			switch job.State {
 			case "COMPLETED":
 				if out.Assignment != nil {

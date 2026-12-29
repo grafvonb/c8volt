@@ -22,7 +22,20 @@ func TestRealStateListenersFamily(t *testing.T) {
 		Profiles: profiles,
 	}
 	var failures []string
+	var opsRecords []evidenceRecord
 	for _, profile := range profiles {
+		purgeFixture, purgeRecords, purgeErr := runRealStatePurgeSkipListenersScenario(t, profile)
+		report.Fixtures = append(report.Fixtures, purgeFixture)
+		report.Records = append(report.Records, purgeRecords...)
+		for _, record := range purgeRecords {
+			if record.CommandPath == "ops purge all-process-definitions" {
+				opsRecords = append(opsRecords, record)
+			}
+		}
+		if purgeErr != nil {
+			failures = append(failures, purgeErr.Error())
+		}
+
 		dataset, records, err := seedRealStateJobDataset(t, profile, 3)
 		report.Fixtures = append(report.Fixtures, dataset.Fixture)
 		report.Records = append(report.Records, records...)
@@ -40,7 +53,7 @@ func TestRealStateListenersFamily(t *testing.T) {
 
 	writeRealStateDataReport(t, "listeners", report.Fixtures)
 	writeRealStateProgressReport(t, "listeners", report.Records)
-	writeRealStateOpsReportEvidence(t, "listeners", nil)
+	writeRealStateOpsReportEvidence(t, "listeners", opsRecords)
 	writeRealStateFamilyReport(t, report)
 	if len(failures) > 0 {
 		t.Fatalf("real-state listener scenarios failed:\n%s", strings.Join(failures, "\n"))

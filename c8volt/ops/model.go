@@ -1020,25 +1020,27 @@ func (s ProcessDefinitionSelection) String() string {
 
 // AllProcessDefinitionsPurgeRequest captures one requested all-process-definitions purge run.
 type AllProcessDefinitionsPurgeRequest struct {
-	CommandName                              string                     `json:"commandName,omitempty"`
-	DryRun                                   bool                       `json:"dryRun,omitempty"`
-	AutoConfirm                              bool                       `json:"autoConfirm,omitempty"`
-	Automation                               bool                       `json:"automation,omitempty"`
-	OutputMode                               string                     `json:"outputMode,omitempty"`
-	Selection                                ProcessDefinitionSelection `json:"selection,omitempty"`
-	BatchSize                                int32                      `json:"batchSize,omitempty"`
-	Limit                                    int32                      `json:"limit,omitempty"`
-	Workers                                  int                        `json:"workers,omitempty"`
-	FailFast                                 bool                       `json:"failFast,omitempty"`
-	NoWorkerLimit                            bool                       `json:"noWorkerLimit,omitempty"`
-	NoWait                                   bool                       `json:"noWait,omitempty"`
-	Force                                    bool                       `json:"force,omitempty"`
-	ReportFile                               string                     `json:"reportFile,omitempty"`
-	ReportFormat                             string                     `json:"reportFormat,omitempty"`
-	DiscoveredCandidateProcessDefinitionKeys typex.Keys                 `json:"discoveredCandidateProcessDefinitionKeys,omitempty"`
-	DiscoveredScopeStatus                    DiscoveryScopeStatus       `json:"discoveredScopeStatus,omitempty"`
-	StartedAt                                time.Time                  `json:"startedAt,omitempty"`
-	Progress                                 func(ProgressEvent)        `json:"-"`
+	SkipListeners                            bool                                `json:"skipListeners,omitempty"`
+	ApprovedPlan                             *AllProcessDefinitionsPurgeApproval `json:"-"`
+	CommandName                              string                              `json:"commandName,omitempty"`
+	DryRun                                   bool                                `json:"dryRun,omitempty"`
+	AutoConfirm                              bool                                `json:"autoConfirm,omitempty"`
+	Automation                               bool                                `json:"automation,omitempty"`
+	OutputMode                               string                              `json:"outputMode,omitempty"`
+	Selection                                ProcessDefinitionSelection          `json:"selection,omitempty"`
+	BatchSize                                int32                               `json:"batchSize,omitempty"`
+	Limit                                    int32                               `json:"limit,omitempty"`
+	Workers                                  int                                 `json:"workers,omitempty"`
+	FailFast                                 bool                                `json:"failFast,omitempty"`
+	NoWorkerLimit                            bool                                `json:"noWorkerLimit,omitempty"`
+	NoWait                                   bool                                `json:"noWait,omitempty"`
+	Force                                    bool                                `json:"force,omitempty"`
+	ReportFile                               string                              `json:"reportFile,omitempty"`
+	ReportFormat                             string                              `json:"reportFormat,omitempty"`
+	DiscoveredCandidateProcessDefinitionKeys typex.Keys                          `json:"discoveredCandidateProcessDefinitionKeys,omitempty"`
+	DiscoveredScopeStatus                    DiscoveryScopeStatus                `json:"discoveredScopeStatus,omitempty"`
+	StartedAt                                time.Time                           `json:"startedAt,omitempty"`
+	Progress                                 func(ProgressEvent)                 `json:"-"`
 }
 
 // ProcessDefinitionDiscoveryResult captures immutable process-definition discovery output.
@@ -1077,6 +1079,8 @@ type AllProcessDefinitionsPurgeDeletePlan struct {
 
 // AllProcessDefinitionsPurgeDeletionResult captures mutation submission and confirmation output.
 type AllProcessDefinitionsPurgeDeletionResult struct {
+	HistoryStarted                 bool                    `json:"historyStarted,omitempty"`
+	HistoryStatus                  WorkflowStepStatus      `json:"historyStatus,omitempty"`
 	Status                         WorkflowStepStatus      `json:"status,omitempty"`
 	SubmittedProcessDefinitionKeys typex.Keys              `json:"submittedProcessDefinitionKeys,omitempty"`
 	Items                          []resource.DeleteReport `json:"items,omitempty"`
@@ -1088,6 +1092,8 @@ type AllProcessDefinitionsPurgeDeletionResult struct {
 
 // AllProcessDefinitionsPurgeReport is the stable audit model for output and report files.
 type AllProcessDefinitionsPurgeReport struct {
+	SkipListeners    bool                                     `json:"skipListeners,omitempty"`
+	Listeners        *PurgeListenerReport                     `json:"listeners,omitempty"`
 	SchemaVersion    string                                   `json:"schemaVersion,omitempty"`
 	CommandName      string                                   `json:"commandName,omitempty"`
 	StartedAt        time.Time                                `json:"startedAt,omitempty"`
@@ -1116,14 +1122,16 @@ type AllProcessDefinitionsPurgeReport struct {
 
 // AllProcessDefinitionsPurgeResult carries the full workflow result across the service and facade boundary.
 type AllProcessDefinitionsPurgeResult struct {
-	Request    AllProcessDefinitionsPurgeRequest        `json:"request,omitempty"`
-	Discovery  ProcessDefinitionDiscoveryResult         `json:"discovery,omitempty"`
-	DeletePlan AllProcessDefinitionsPurgeDeletePlan     `json:"deletePlan,omitempty"`
-	Deletion   AllProcessDefinitionsPurgeDeletionResult `json:"deletion,omitempty"`
-	Report     AllProcessDefinitionsPurgeReport         `json:"report,omitempty"`
-	Outcome    AllProcessDefinitionsPurgeOutcome        `json:"outcome,omitempty"`
-	Errors     []string                                 `json:"errors,omitempty"`
-	Notices    []AllProcessDefinitionsPurgeNotice       `json:"notices,omitempty"`
+	ApprovedPlan *AllProcessDefinitionsPurgeApproval      `json:"-"`
+	Listeners    *PurgeListenerReport                     `json:"listeners,omitempty"`
+	Request      AllProcessDefinitionsPurgeRequest        `json:"request,omitempty"`
+	Discovery    ProcessDefinitionDiscoveryResult         `json:"discovery,omitempty"`
+	DeletePlan   AllProcessDefinitionsPurgeDeletePlan     `json:"deletePlan,omitempty"`
+	Deletion     AllProcessDefinitionsPurgeDeletionResult `json:"deletion,omitempty"`
+	Report       AllProcessDefinitionsPurgeReport         `json:"report,omitempty"`
+	Outcome      AllProcessDefinitionsPurgeOutcome        `json:"outcome,omitempty"`
+	Errors       []string                                 `json:"errors,omitempty"`
+	Notices      []AllProcessDefinitionsPurgeNotice       `json:"notices,omitempty"`
 }
 
 // AllProcessDefinitionsPurgeNotice represents semantic workflow context for compact and structured output.

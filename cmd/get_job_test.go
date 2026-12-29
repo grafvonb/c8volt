@@ -270,6 +270,21 @@ func TestGetJobCommand_SearchVerboseProgress(t *testing.T) {
 	require.Contains(t, output, "found: 3")
 }
 
+// TestGetJobCommand_ScopedVerboseProgress keeps raw backend totals out of scoped match counts.
+func TestGetJobCommand_ScopedVerboseProgress(t *testing.T) {
+	unrelated := strings.Replace(scopedJobRow, `"order"`, `"unrelated"`, 1)
+	cfg := newScopeReadFixture(t, "8.9", scopeReadExchange{
+		path: "/v2/jobs/search", filter: map[string]any{"processDefinitionId": "order"},
+		response: `{"items":[` + unrelated + `,` + scopedJobRow + `],"page":{"totalItems":2}}`,
+	})
+	stdout, stderr := executeRootForJobTestWithSeparateOutputs(t, "--config", cfg, "--verbose", "--auto-confirm",
+		"--tenant", "tenant-a", "get", "job", "-b", "order")
+	require.Equal(t, "2251799813711967 tenant-a CREATED pi:2251799813711000 r:0\nfound: 1\n", stdout)
+	require.Contains(t, bulkCompletionDiagnosticRecords(t, stderr, "plain-time"),
+		[2]string{"INFO", "job search scope: matched an unknown number of jobs; page size: 1000"})
+	require.NotContains(t, stderr, "matched 2 jobs")
+}
+
 // TestGetJobCommand_SearchModeTotalUsesReportedCount preserves the existing command contract with advisory-aware fixtures.
 func TestGetJobCommand_SearchModeTotalUsesReportedCount(t *testing.T) {
 	var bodies []map[string]any
@@ -437,7 +452,6 @@ func TestGetJobCommand_SearchValidationRejectsInvalidValues(t *testing.T) {
 		{name: "state", setup: func() { flagGetJobState = "OPEN" }, want: `invalid value for --state: "OPEN"`},
 		{name: "kind", setup: func() { flagGetJobKind = "SERVICE_TASK" }, want: `invalid value for --kind: "SERVICE_TASK"`},
 		{name: "listener event", setup: func() { flagGetJobListenerEvent = "DONE" }, want: `invalid value for --listener-event-type: "DONE"`},
-		{name: "process key", setup: func() { flagGetJobProcessKey = "not-a-key" }, want: `--pi-key value "not-a-key" is not a valid key`},
 		{name: "element key", setup: func() { flagGetJobElementKey = "not-a-key" }, want: `--element-instance-key value "not-a-key" is not a valid key`},
 		{name: "retries", setup: func() {
 			flagGetJobRetries = -1
@@ -676,7 +690,6 @@ func resetGetJobFlagState() {
 	flagGetJobKey = ""
 	flagGetJobState = ""
 	flagGetJobType = ""
-	flagGetJobProcessKey = ""
 	flagGetJobElementKey = ""
 	flagGetJobElementID = ""
 	flagGetJobWorker = ""

@@ -1630,6 +1630,8 @@ func fromDomainRepairNotice(x d.OpsRepairWorkflowNotice) RepairNotice {
 // toDomainAllProcessDefinitionsPurgeRequest maps the public purge request to the service contract.
 func toDomainAllProcessDefinitionsPurgeRequest(x AllProcessDefinitionsPurgeRequest) d.AllProcessDefinitionsPurgeRequest {
 	out := d.AllProcessDefinitionsPurgeRequest{
+		SkipListeners: x.SkipListeners,
+		ApprovedPlan:  toDomainAllProcessDefinitionsPurgeApproval(x.ApprovedPlan),
 		CommandName:   x.CommandName,
 		DryRun:        x.DryRun,
 		AutoConfirm:   x.AutoConfirm,
@@ -1666,20 +1668,24 @@ func toDomainAllProcessDefinitionsPurgeRequest(x AllProcessDefinitionsPurgeReque
 // fromDomainAllProcessDefinitionsPurgeResult maps the service result to the public facade model.
 func fromDomainAllProcessDefinitionsPurgeResult(x d.AllProcessDefinitionsPurgeResult) AllProcessDefinitionsPurgeResult {
 	return AllProcessDefinitionsPurgeResult{
-		Request:    fromDomainAllProcessDefinitionsPurgeRequest(x.Request),
-		Discovery:  fromDomainProcessDefinitionDiscoveryResult(x.Discovery),
-		DeletePlan: fromDomainAllProcessDefinitionsPurgeDeletePlan(x.DeletePlan),
-		Deletion:   fromDomainAllProcessDefinitionsPurgeDeletionResult(x.Deletion),
-		Report:     fromDomainAllProcessDefinitionsPurgeReport(x.Report),
-		Outcome:    AllProcessDefinitionsPurgeOutcome(x.Outcome),
-		Errors:     append([]string(nil), x.Errors...),
-		Notices:    toolx.MapSlice(x.Notices, fromDomainAllProcessDefinitionsPurgeNotice),
+		ApprovedPlan: fromDomainAllProcessDefinitionsPurgeApproval(x.ApprovedPlan),
+		Listeners:    toolx.MapPtr(x.Listeners, fromDomainPurgeListenerReport),
+		Request:      fromDomainAllProcessDefinitionsPurgeRequest(x.Request),
+		Discovery:    fromDomainProcessDefinitionDiscoveryResult(x.Discovery),
+		DeletePlan:   fromDomainAllProcessDefinitionsPurgeDeletePlan(x.DeletePlan),
+		Deletion:     fromDomainAllProcessDefinitionsPurgeDeletionResult(x.Deletion),
+		Report:       fromDomainAllProcessDefinitionsPurgeReport(x.Report),
+		Outcome:      AllProcessDefinitionsPurgeOutcome(x.Outcome),
+		Errors:       append([]string(nil), x.Errors...),
+		Notices:      toolx.MapSlice(x.Notices, fromDomainAllProcessDefinitionsPurgeNotice),
 	}
 }
 
 // fromDomainAllProcessDefinitionsPurgeRequest maps a service request back to public output.
 func fromDomainAllProcessDefinitionsPurgeRequest(x d.AllProcessDefinitionsPurgeRequest) AllProcessDefinitionsPurgeRequest {
 	out := AllProcessDefinitionsPurgeRequest{
+		SkipListeners:         x.SkipListeners,
+		ApprovedPlan:          fromDomainAllProcessDefinitionsPurgeApproval(x.ApprovedPlan),
 		CommandName:           x.CommandName,
 		DryRun:                x.DryRun,
 		AutoConfirm:           x.AutoConfirm,
@@ -1743,6 +1749,8 @@ func fromDomainAllProcessDefinitionsPurgeDeletePlan(x d.AllProcessDefinitionsPur
 // fromDomainAllProcessDefinitionsPurgeDeletionResult maps deletion submission results to the public model.
 func fromDomainAllProcessDefinitionsPurgeDeletionResult(x d.AllProcessDefinitionsPurgeDeletionResult) AllProcessDefinitionsPurgeDeletionResult {
 	return AllProcessDefinitionsPurgeDeletionResult{
+		HistoryStarted:                 x.HistoryStarted,
+		HistoryStatus:                  WorkflowStepStatus(x.HistoryStatus),
 		Status:                         WorkflowStepStatus(x.Status),
 		SubmittedProcessDefinitionKeys: append(typex.Keys{}, x.SubmittedProcessDefinitionKeys...),
 		Items:                          toolx.MapSlice(x.Items, fromDomainResourceDeleteReport),
@@ -1756,6 +1764,8 @@ func fromDomainAllProcessDefinitionsPurgeDeletionResult(x d.AllProcessDefinition
 // fromDomainAllProcessDefinitionsPurgeReport maps the service audit model to public output.
 func fromDomainAllProcessDefinitionsPurgeReport(x d.AllProcessDefinitionsPurgeReport) AllProcessDefinitionsPurgeReport {
 	return AllProcessDefinitionsPurgeReport{
+		SkipListeners:    x.SkipListeners,
+		Listeners:        toolx.MapPtr(x.Listeners, fromDomainPurgeListenerReport),
 		SchemaVersion:    x.SchemaVersion,
 		CommandName:      x.CommandName,
 		StartedAt:        x.StartedAt,

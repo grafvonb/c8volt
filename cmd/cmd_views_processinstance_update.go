@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/process"
 	"github.com/grafvonb/c8volt/toolx"
 	types "github.com/grafvonb/c8volt/typex"
@@ -103,7 +102,9 @@ func renderUpdateProcessInstanceVariablePreview(cmd *cobra.Command, preview proc
 	}
 	if pickMode() == RenderModeKeysOnly {
 		for _, plan := range preview.ProcessInstances {
-			renderOutputLine(cmd, "%s", plan.ProcessInstanceKey)
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), plan.ProcessInstanceKey); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -162,38 +163,40 @@ func renderUpdateProcessInstanceVariableResults(cmd *cobra.Command, results proc
 	if commandUsesSharedEnvelope(cmd, pickMode()) {
 		return renderCommandResult(cmd, results)
 	}
-	return renderUpdateProcessInstanceVariableResultsHumanOrKeys(cmd, results)
+	return renderUpdateProcessInstanceVariableResultsHumanOrKeys(cmd, results, false)
 }
 
 // renderUpdateProcessInstanceVariableFailure preserves partial outcomes in the
 // selected result surface while the command retains its nonzero exit behavior.
 func renderUpdateProcessInstanceVariableFailure(cmd *cobra.Command, results process.ProcessInstanceVariableUpdateResults, operationErr error) error {
 	if commandUsesSharedEnvelope(cmd, pickMode()) {
-		normalized := ferrors.Normalize(operationErr)
-		class := string(ferrors.Classify(normalized))
-		return renderResultEnvelope(cmd, ResultEnvelope[process.ProcessInstanceVariableUpdateResults]{
-			Outcome: outcomeForError(normalized),
-			Class:   class,
-			Command: commandPath(cmd),
-			Payload: results,
-			Detail:  &ResultDetail{Message: strings.TrimSpace(normalized.Error()), Class: class},
-		})
+		envelope := resultEnvelopeForError(cmd, operationErr)
+		envelope.Payload = results
+		return renderResultEnvelope(cmd, envelope)
 	}
-	return renderUpdateProcessInstanceVariableResultsHumanOrKeys(cmd, results)
+	return renderUpdateProcessInstanceVariableResultsHumanOrKeys(cmd, results, true)
 }
 
 // renderUpdateProcessInstanceVariableResultsHumanOrKeys keeps keys-only output
-// acceptance-based and exposes every terminal state in compact human output.
-func renderUpdateProcessInstanceVariableResultsHumanOrKeys(cmd *cobra.Command, results process.ProcessInstanceVariableUpdateResults) error {
+// acceptance-based; failed operations expose only safe verbose lifecycle facts.
+func renderUpdateProcessInstanceVariableResultsHumanOrKeys(cmd *cobra.Command, results process.ProcessInstanceVariableUpdateResults, failedOperation bool) error {
 	if pickMode() == RenderModeKeysOnly {
 		for _, item := range results.Items {
 			if item.MutationAccepted {
-				renderOutputLine(cmd, "%s", item.Key)
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(), item.Key); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	}
 	for _, item := range results.Items {
+		if failedOperation {
+			if flagVerbose {
+				renderHumanLine(cmd, "updated process-instance %s: %s; mutation accepted: %t", item.Key, knownMutationOutcome(string(item.Status)), item.MutationAccepted)
+			}
+			continue
+		}
 		switch item.Status {
 		case process.ProcessInstanceVariableUpdateStatusConfirmed:
 			renderHumanLine(cmd, "updated process-instance %s: confirmed", item.Key)
@@ -202,13 +205,13 @@ func renderUpdateProcessInstanceVariableResultsHumanOrKeys(cmd *cobra.Command, r
 		case process.ProcessInstanceVariableUpdateStatusUnchanged:
 			renderHumanLine(cmd, "updated process-instance %s: unchanged", item.Key)
 		case process.ProcessInstanceVariableUpdateStatusConfirmationFailed:
-			renderHumanLine(cmd, "updated process-instance %s: confirmation failed: %s", item.Key, item.Error)
+			renderHumanLine(cmd, "updated process-instance %s: confirmation failed", item.Key)
 		case process.ProcessInstanceVariableUpdateStatusMutationFailed:
-			renderHumanLine(cmd, "updated process-instance %s: mutation failed: %s", item.Key, item.Error)
+			renderHumanLine(cmd, "updated process-instance %s: mutation failed", item.Key)
 		case process.ProcessInstanceVariableUpdateStatusSkipped:
 			renderHumanLine(cmd, "updated process-instance %s: skipped", item.Key)
 		default:
-			renderHumanLine(cmd, "updated process-instance %s: %s", item.Key, item.Status)
+			renderHumanLine(cmd, "updated process-instance %s: %s", item.Key, knownMutationOutcome(string(item.Status)))
 		}
 	}
 	accepted, unchanged, failed, skipped := processInstanceVariableUpdateResultCounts(results)
@@ -335,4 +338,14 @@ func formatBusinessIDVariableUpdateFailure(plan process.ProcessInstanceVariableU
 	}
 	_, _, failed, skipped := processInstanceVariableUpdateResultCounts(results)
 	return fmt.Sprintf("update process-instance variables: %d selected; %d failed; %d skipped; %s", selected, failed, skipped, boundedCommandFailureReason(err))
+}
+
+// formatProcessInstanceVariableFailure keeps accepted writes visible even when confirmation failed.
+func formatProcessInstanceVariableFailure(results process.ProcessInstanceVariableUpdateResults, operationErr error) string {
+	accepted, unchanged, failed, skipped := processInstanceVariableUpdateResultCounts(results)
+	reasons := make([]string, 0, len(results.Items))
+	for _, item := range results.Items {
+		reasons = append(reasons, mutationFailureReason(string(item.Status), item.MutationAccepted, item.ConfirmationStatus))
+	}
+	return fmt.Sprintf("update process-instance variables: %d result(s); mutation accepted: %d, unchanged: %d, failed: %d, skipped: %d; %s; %s", len(results.Items), accepted, unchanged, failed, skipped, boundedMutationFailureGroups(reasons), boundedCommandFailureReason(operationErr))
 }

@@ -624,3 +624,122 @@ func processDefinitionSearchActiveByKey(definitions []d.ProcessDefinition) map[s
 	}
 	return activeByKey
 }
+
+// TestSearchProcessDefinitionsRejectsMissingProgress preserves prior evidence when a required next page cannot advance.
+func TestSearchProcessDefinitionsRejectsMissingProgress(t *testing.T) {
+	calls := 0
+	api := processDefinitionSearchAPIStub{
+		searchProcessDefinitionsPage: func(_ context.Context, _ d.ProcessDefinitionFilter, req d.ProcessDefinitionPageRequest, _ ...services.CallOption) (d.ProcessDefinitionPage, error) {
+			calls++
+			if calls == 1 {
+				return d.ProcessDefinitionPage{Request: req, Items: []d.ProcessDefinition{{Key: "1"}},
+					OverflowState: d.ProcessInstanceOverflowStateHasMore, EndCursor: "first"}, nil
+			}
+			require.Equal(t, "first", req.After)
+			return d.ProcessDefinitionPage{Request: req, OverflowState: d.ProcessInstanceOverflowStateHasMore}, nil
+		},
+	}
+	result, err := SearchProcessDefinitionsPages(t.Context(), api, d.ProcessDefinitionSearchRequest{}, nil)
+	require.ErrorIs(t, err, d.ErrMalformedResponse)
+	require.Equal(t, []string{"1"}, processDefinitionSearchKeys(result.Items))
+	require.EqualValues(t, 1, result.Pages)
+	require.Equal(t, 2, calls)
+}
+
+// TestSearchProcessDefinitionsCompletion classifies authoritative exhaustion, limits and caller stops separately.
+func TestSearchProcessDefinitionsCompletion(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		limit     int32
+		stop      bool
+		terminal  bool
+		cancel    bool
+		completed d.ProcessDefinitionSearchCompletion
+	}{
+		{name: "terminal", terminal: true, completed: d.ProcessDefinitionSearchCompletionExhausted},
+		{name: "terminal visitor stop", terminal: true, stop: true, completed: d.ProcessDefinitionSearchCompletionExhausted},
+		{name: "limit", limit: 1, completed: d.ProcessDefinitionSearchCompletionLimitReached},
+		{name: "caller stop", stop: true, completed: d.ProcessDefinitionSearchCompletionVisitorStopped},
+		{name: "cancel after observing a page", cancel: true, terminal: true, completed: d.ProcessDefinitionSearchCompletionIncomplete},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			api := processDefinitionSearchAPIStub{
+				searchProcessDefinitionsPage: func(_ context.Context, _ d.ProcessDefinitionFilter, req d.ProcessDefinitionPageRequest, _ ...services.CallOption) (d.ProcessDefinitionPage, error) {
+					calls++
+					require.Equal(t, 1, calls)
+					page := d.ProcessDefinitionPage{Request: req, Items: []d.ProcessDefinition{{Key: "1"}},
+						OverflowState: d.ProcessInstanceOverflowStateHasMore, EndCursor: "first"}
+					if tt.terminal {
+						page.OverflowState = d.ProcessInstanceOverflowStateNoMore
+					}
+					return page, nil
+				},
+			}
+			result, err := SearchProcessDefinitionsPages(ctx, api, d.ProcessDefinitionSearchRequest{Limit: tt.limit},
+				func(d.ProcessDefinitionSearchPageStep) (d.ProcessDefinitionSearchPageAction, error) {
+					if tt.cancel {
+						cancel()
+					}
+					if tt.stop {
+						return d.ProcessDefinitionSearchPageActionStop, nil
+					}
+					return d.ProcessDefinitionSearchPageActionContinue, nil
+				})
+			if tt.cancel {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.completed, result.Completion)
+			require.Equal(t, []string{"1"}, processDefinitionSearchKeys(result.Items))
+			require.EqualValues(t, 1, result.Pages)
+		})
+	}
+}
+
+// TestCollectProcessDefinitionWatchRejectsIncompleteSnapshot protects the current watch baseline from malformed refreshes.
+func TestCollectProcessDefinitionWatchRejectsIncompleteSnapshot(t *testing.T) {
+	hasMore := d.ProcessInstanceOverflowStateHasMore
+	noMore := d.ProcessInstanceOverflowStateNoMore
+	for _, tt := range []struct {
+		name   string
+		cursor string
+		page   d.ProcessDefinitionPage
+	}{
+		{name: "unknown continuation", cursor: "a", page: d.ProcessDefinitionPage{OverflowState: "unknown"}},
+		{name: "indeterminate continuation", cursor: "a", page: d.ProcessDefinitionPage{OverflowState: d.ProcessInstanceOverflowStateIndeterminate}},
+		{name: "repeated cursor", cursor: "a", page: d.ProcessDefinitionPage{OverflowState: hasMore, EndCursor: "a"}},
+		{name: "repeated offset", page: d.ProcessDefinitionPage{OverflowState: hasMore, Items: []d.ProcessDefinition{{Key: "1"}}}},
+		{name: "cursor cannot fall back to offset", cursor: "a", page: d.ProcessDefinitionPage{OverflowState: hasMore, Items: []d.ProcessDefinition{{Key: "2"}}}},
+		{name: "contradictory terminal", cursor: "a", page: d.ProcessDefinitionPage{OverflowState: noMore,
+			ReportedTotal: &d.ProcessDefinitionReportedTotal{Count: 2, Kind: d.ProcessDefinitionReportedTotalKindExact}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			api := processDefinitionSearchAPIStub{
+				searchProcessDefinitionsPage: func(_ context.Context, _ d.ProcessDefinitionFilter, req d.ProcessDefinitionPageRequest, _ ...services.CallOption) (d.ProcessDefinitionPage, error) {
+					calls++
+					switch calls {
+					case 1:
+						return d.ProcessDefinitionPage{Request: req, Items: []d.ProcessDefinition{{Key: "1"}},
+							OverflowState: hasMore, EndCursor: tt.cursor}, nil
+					case 2:
+						page := tt.page
+						page.Request = req
+						return page, nil
+					default:
+						t.Fatal("invalid continuation triggered another request")
+						return d.ProcessDefinitionPage{}, nil
+					}
+				},
+			}
+			snapshot, err := CollectProcessDefinitionWatchSnapshot(t.Context(), api, d.ProcessDefinitionWatchSnapshotRequest{})
+			require.ErrorIs(t, err, d.ErrMalformedResponse)
+			require.Equal(t, d.ProcessDefinitionWatchSnapshot{}, snapshot)
+			require.Equal(t, 2, calls)
+		})
+	}
+}

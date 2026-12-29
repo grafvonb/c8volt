@@ -21,6 +21,8 @@ const (
 
 // AllProcessDefinitionsPurgeRequest captures one requested all-process-definitions purge run.
 type AllProcessDefinitionsPurgeRequest struct {
+	SkipListeners                            bool
+	ApprovedPlan                             *AllProcessDefinitionsPurgeApproval `json:"-"`
 	CommandName                              string
 	DryRun                                   bool
 	AutoConfirm                              bool
@@ -78,6 +80,8 @@ type AllProcessDefinitionsPurgeDeletePlan struct {
 
 // AllProcessDefinitionsPurgeDeletionResult captures mutation submission and confirmation output.
 type AllProcessDefinitionsPurgeDeletionResult struct {
+	HistoryStarted                 bool
+	HistoryStatus                  OpsWorkflowStepStatus
 	Status                         OpsWorkflowStepStatus
 	SubmittedProcessDefinitionKeys typex.Keys
 	Items                          []ResourceDeleteResponse
@@ -89,6 +93,8 @@ type AllProcessDefinitionsPurgeDeletionResult struct {
 
 // AllProcessDefinitionsPurgeReport is the stable audit model for output and report files.
 type AllProcessDefinitionsPurgeReport struct {
+	SkipListeners    bool
+	Listeners        *PurgeListenerReport
 	SchemaVersion    string
 	CommandName      string
 	StartedAt        time.Time
@@ -117,14 +123,16 @@ type AllProcessDefinitionsPurgeReport struct {
 
 // AllProcessDefinitionsPurgeResult carries the full workflow result across the service and facade boundary.
 type AllProcessDefinitionsPurgeResult struct {
-	Request    AllProcessDefinitionsPurgeRequest
-	Discovery  ProcessDefinitionDiscoveryResult
-	DeletePlan AllProcessDefinitionsPurgeDeletePlan
-	Deletion   AllProcessDefinitionsPurgeDeletionResult
-	Report     AllProcessDefinitionsPurgeReport
-	Outcome    AllProcessDefinitionsPurgeOutcome
-	Errors     []string
-	Notices    []AllProcessDefinitionsPurgeWorkflowNotice
+	ApprovedPlan *AllProcessDefinitionsPurgeApproval `json:"-"`
+	Listeners    *PurgeListenerReport
+	Request      AllProcessDefinitionsPurgeRequest
+	Discovery    ProcessDefinitionDiscoveryResult
+	DeletePlan   AllProcessDefinitionsPurgeDeletePlan
+	Deletion     AllProcessDefinitionsPurgeDeletionResult
+	Report       AllProcessDefinitionsPurgeReport
+	Outcome      AllProcessDefinitionsPurgeOutcome
+	Errors       []string
+	Notices      []AllProcessDefinitionsPurgeWorkflowNotice
 }
 
 // AllProcessDefinitionsPurgeWorkflowNotice represents semantic workflow context for compact and structured output.

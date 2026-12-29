@@ -113,7 +113,7 @@ func parseUpdateJobCommandRequest(cmd *cobra.Command, args ...string) (job.Updat
 	if len(keyInputs) == 1 && !collection {
 		flagUpdateJobKey = keyInputs[0]
 	}
-	selectorFlags := []string{"state", "type", "pi-key", "element-instance-key", "element-id", "worker", "kind", "listener-event-type", "batch-size", "limit"}
+	selectorFlags := []string{"state", "type", "element-instance-key", "element-id", "worker", "kind", "listener-event-type", "batch-size", "limit"}
 	hasSelection := false
 	for _, name := range selectorFlags {
 		hasSelection = hasSelection || cmd.Flags().Changed(name)
@@ -168,6 +168,11 @@ func validateUpdateJobArgs(cmd *cobra.Command, args []string) error {
 // controls without reading stdin, decoding payloads or constructing services.
 func validateUpdateJobFlagIntent(cmd *cobra.Command, args []string) error {
 	fs := cmd.Flags()
+	scope := jobProcessScopeFlags{flags: fs}
+	if len(scope.changed()) > 0 && (!flagUpdateJobComplete || fs.Changed("key") || len(args) > 0 ||
+		fs.Changed("fail") || fs.Changed("throw-bpmn-error") || fs.Changed("set-retries") || fs.Changed("set-timeout")) {
+		return mutuallyExclusiveFlagsf("job process selectors require --complete without explicit job keys, stdin or another action")
+	}
 	if fs.Changed("set-error-code") && !flagUpdateJobThrowBPMNError {
 		return invalidFlagValuef("--set-error-code requires the bare --throw-bpmn-error action")
 	}

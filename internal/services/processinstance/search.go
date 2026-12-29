@@ -34,7 +34,11 @@ func SearchProcessInstancesPages(ctx context.Context, piAPI API, incAPI SearchPr
 	seen := make(map[string]struct{})
 	completion, err := searchpaging.Walk(ctx, piAPI, request, false, func(page d.ProcessInstancePage, pages int32) (d.ProcessInstanceSearchCompletion, error) {
 		result.Pages = pages
-		filtered, err := filterProcessInstanceSearchItems(ctx, piAPI, incAPI, page.Items, request.LocalFilters, opts...)
+		items := page.Items
+		if request.DiscoveryTenant != "" {
+			items = filterProcessInstanceItems(items, func(item d.ProcessInstance) bool { return item.TenantId == request.DiscoveryTenant })
+		}
+		filtered, err := filterProcessInstanceSearchItems(ctx, piAPI, incAPI, items, request.LocalFilters, opts...)
 		if err != nil {
 			return "", err
 		}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/job"
+	"github.com/grafvonb/c8volt/internal/exitcode"
 	"github.com/grafvonb/c8volt/testx"
 	"github.com/stretchr/testify/require"
 )
@@ -55,18 +57,35 @@ func TestBulkCompletionFailureSummaryBounds(t *testing.T) {
 // TestBulkCompletionDiagnosticLogging exercises real command failures and logger
 // configuration against a test-owned server, including terminal writer routing.
 func TestBulkCompletionDiagnosticLogging(t *testing.T) {
-	for _, version := range []string{"8.8", "8.9", "8.10", "8.10-assignment"} {
-		assignment := strings.HasSuffix(version, "-assignment")
-		version = strings.TrimSuffix(version, "-assignment")
+	const rejected = `{"title":"Bad Request","detail":"Request property [leaseToken] cannot be parsed; body-only-secret https://private.invalid/v2/jobs/9007199254999999 POST"}`
+	for _, scenario := range []string{"8.8", "8.9", "8.10", "8.10-assignment", "8.9-scope", "8.8-instance", "8.10-definition"} {
+		version, route, _ := strings.Cut(scenario, "-")
+		var selector []string
+		var upstream scopeReadExchange
+		var jobFilter map[string]any
+		switch route {
+		case "scope":
+			selector = []string{"--pi-key", "2251799813711000,2251799813711002"}
+			jobFilter = map[string]any{"processInstanceKey": map[string]any{"$in": []any{"2251799813711000", "2251799813711002"}}}
+		case "instance":
+			selector = []string{"-b", "order", "--pi-state", "active"}
+			upstream = scopeReadExchange{path: "/v2/process-instances/search", filter: map[string]any{"processDefinitionId": "order", "state": "ACTIVE"}, response: `{"items":[{"processInstanceKey":"2251799813711000","state":"ACTIVE","tenantId":"tenant-a"}],"page":{"totalItems":1}}`}
+			jobFilter = map[string]any{"processDefinitionId": "order", "processInstanceKey": "2251799813711000"}
+		case "definition":
+			selector = []string{"-b", "order", "--pd-version-tag", "stable"}
+			upstream = scopeReadExchange{path: "/v2/process-definitions/search", filter: map[string]any{"processDefinitionId": "order", "versionTag": "stable"}, response: `{"items":[{"processDefinitionKey":"2251799813712000","processDefinitionId":"order","versionTag":"stable","tenantId":"tenant-a"}],"page":{"totalItems":1}}`}
+			jobFilter = map[string]any{"processDefinitionId": "order", "processDefinitionKey": "2251799813712000"}
+		}
 		for _, format := range []string{"plain-time", "json"} {
 			for i, tc := range []struct {
-				name                                                                    string
-				flags                                                                   []string
-				configuredDebug, debug, json, quiet, partial, preparation, suppressExit bool
+				name                                                                          string
+				flags                                                                         []string
+				configuredDebug, debug, json, quiet, warn, partial, preparation, suppressExit bool
 			}{
 				{name: "normal"},
 				{name: "verbose", flags: []string{"--verbose"}},
 				{name: "quiet", flags: []string{"--quiet"}, quiet: true},
+				{name: "warn configuration", warn: true},
 				{name: "debug flag", flags: []string{"--debug"}, debug: true},
 				{name: "debug configuration", configuredDebug: true, debug: true},
 				{name: "quiet overrides debug", flags: []string{"--quiet", "--debug"}, configuredDebug: true, quiet: true},
@@ -77,9 +96,12 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 				{name: "preparation", preparation: true},
 				{name: "suppressed exit", flags: []string{"--no-err-codes"}, suppressExit: true},
 			} {
-				t.Run(version+"/"+format+"/"+tc.name, func(t *testing.T) {
-					var writes, probes atomic.Int32
+				t.Run(scenario+"/"+format+"/"+tc.name, func(t *testing.T) {
+					var writes, probes, upstreamReads, discoveries, lookups atomic.Int32
 					keys := []string{completionAcceptanceKey(0), completionAcceptanceKey(1), completionAcceptanceKey(2), completionAcceptanceKey(3)}
+					row := func(key string) string {
+						return strings.TrimSuffix(bulkCompletionRow(key, "CREATED"), "}") + `,"processDefinitionId":"order","processDefinitionKey":"2251799813712000"}`
+					}
 					server := testx.NewIPv4Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
 						if r.URL.Path == "/v2/topology" {
@@ -88,18 +110,38 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 							io.WriteString(w, `{"detail":"POST https://private.invalid/secret body-only-secret leaseToken"}`)
 							return
 						}
+						if upstream.path != "" && r.Method == http.MethodPost && r.URL.Path == upstream.path {
+							upstreamReads.Add(1)
+							var body struct{ Filter map[string]any }
+							require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+							for field, want := range upstream.filter {
+								require.Equal(t, want, body.Filter[field], field)
+							}
+							if tc.preparation {
+								w.WriteHeader(http.StatusBadRequest)
+								io.WriteString(w, rejected)
+							} else {
+								io.WriteString(w, upstream.response)
+							}
+							return
+						}
 						if r.Method == http.MethodPost && r.URL.Path == "/v2/jobs/search" && !tc.preparation {
 							var body struct {
 								Filter map[string]any `json:"filter"`
 							}
 							require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 							if key, ok := body.Filter["jobKey"].(string); ok {
-								fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, bulkCompletionRow(key, "CREATED"))
+								lookups.Add(1)
+								fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":1}}`, row(key))
 								return
+							}
+							discoveries.Add(1)
+							for field, want := range jobFilter {
+								require.Equal(t, want, body.Filter[field], field)
 							}
 							rows := []string{}
 							for _, key := range keys {
-								rows = append(rows, bulkCompletionRow(key, "CREATED"))
+								rows = append(rows, row(key))
 							}
 							fmt.Fprintf(w, `{"items":[%s],"page":{"totalItems":4}}`, strings.Join(rows, ","))
 							return
@@ -110,11 +152,14 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 								w.WriteHeader(204)
 								return
 							}
-						} else if !(tc.preparation && r.URL.Path == "/v2/jobs/search") {
+						} else if !(tc.preparation && upstream.path == "" && r.URL.Path == "/v2/jobs/search") {
 							t.Errorf("unexpected endpoint: %s %s", r.Method, r.URL.Path)
 						}
+						w.Header().Set("Set-Cookie", "SESSION=lease-secret-value; Path=/; HttpOnly")
+						w.Header().Set("X-Request-Id", "lease-secret-value")
+						w.Header().Set("X-Correlation-Id", "safe-completion-correlation")
 						w.WriteHeader(400)
-						io.WriteString(w, `{"title":"Bad Request","detail":"Request property [leaseToken] cannot be parsed; body-only-secret https://private.invalid/secret POST"}`)
+						io.WriteString(w, rejected)
 					}))
 					t.Cleanup(server.Close)
 					cfg := writeTestConfigForVersion(t, server.URL, version)
@@ -122,15 +167,19 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 					if tc.configuredDebug {
 						level = "debug"
 					}
+					if tc.warn {
+						level = "warn"
+					}
 					file, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0600)
 					require.NoError(t, err)
 					_, err = fmt.Fprintf(file, "log:\n  level: %s\n  format: %s\n", level, format)
 					require.NoError(t, err)
 					require.NoError(t, file.Close())
 					args := []string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete", "--set-vars", `{}`, "--kind", "TASK_LISTENER", "--auto-confirm"}
-					if assignment {
+					if route == "assignment" {
 						args = append(args, "--set-bid", "ORDER-123")
 					}
+					args = append(args, selector...)
 					args = append(args, tc.flags...)
 					destination := "inherited"
 					if i%2 == 1 {
@@ -152,8 +201,14 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 					if tc.preparation {
 						expected = "job completion: preparation failed (invalid input); no changes applied"
 						require.Zero(t, writes.Load())
+						require.Zero(t, lookups.Load())
 					} else {
+						require.Equal(t, int32(1), discoveries.Load())
+						require.GreaterOrEqual(t, lookups.Load(), int32(4))
 						require.Equal(t, int32(4), writes.Load())
+					}
+					if upstream.path != "" {
+						require.Equal(t, int32(1), upstreamReads.Load())
 					}
 					require.Equal(t, int32(1), probes.Load())
 					records := bulkCompletionDiagnosticRecords(t, stderr, format)
@@ -197,7 +252,7 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 							require.NotContains(t, strings.Join(errors, "\n"), key, "aggregate errors must not leak per-key diagnostics")
 						}
 						require.Empty(t, stdout)
-						if tc.quiet {
+						if tc.quiet || tc.warn {
 							require.Empty(t, infos)
 						} else if !tc.preparation {
 							require.Contains(t, strings.Join(infos, "\n"), fmt.Sprintf("outcome: failed; accepted %d; observed completed 0; unsatisfied %d; not started 0", accepted, failed))
@@ -206,13 +261,18 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 							require.NotContains(t, stdout, bad)
 						}
 					}
-					require.NotContains(t, stderr, "body-only-secret")
-					require.NotContains(t, stderr, "private.invalid")
-					require.NotContains(t, stderr, "leaseToken")
+					for _, marker := range []string{"body-only-secret", "private.invalid", "leaseToken", "lease-secret-value", "9007199254999999"} {
+						require.NotContains(t, stderr, marker)
+						if !tc.json {
+							require.NotContains(t, stdout, marker)
+						}
+					}
 					if tc.debug {
 						require.NotEmpty(t, debugs)
 						require.Contains(t, strings.Join(debugs, "\n"), "POST /v2/jobs/")
 						require.Contains(t, strings.Join(debugs, "\n"), "status=400")
+						require.Contains(t, strings.Join(debugs, "\n"), "correlation-id=safe-completion-correlation")
+						require.NotContains(t, strings.Join(debugs, "\n"), "request-id=")
 					} else {
 						require.Empty(t, debugs)
 						for _, bad := range []string{server.URL, "/v2/jobs/", "POST"} {
@@ -223,6 +283,134 @@ func TestBulkCompletionDiagnosticLogging(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestBulkCompletionResultWriteFailure verifies a partial stdout write cannot
+// replace a failed operation's exit or trigger another envelope or raw diagnostic.
+func TestBulkCompletionResultWriteFailure(t *testing.T) {
+	const version = "8.8"
+	first, second, third := completionAcceptanceKey(0), completionAcceptanceKey(1), completionAcceptanceKey(2)
+	row := func(key string) string { return bulkCompletionRow(key, "CREATED") }
+	for _, tc := range []struct {
+		name, status, class, collection string
+		pages                           []completionAcceptancePage
+		behavior                        map[string]string
+		code, selected, accepted        int
+	}{
+		{name: "preparation", status: "preparation_failed", class: "invalid_input", collection: "candidates",
+			pages: []completionAcceptancePage{{rows: []string{row(first)}, total: 2}, {status: http.StatusBadRequest}},
+			code:  exitcode.InvalidArgs, selected: 1},
+		{name: "execution", status: "finished", class: "conflict", collection: "outcomes",
+			pages:    []completionAcceptancePage{{rows: []string{row(first), row(second), row(third)}, total: 3}},
+			behavior: map[string]string{second: "409", third: "409"}, code: exitcode.Conflict, selected: 3, accepted: 1},
+		{name: "preview", status: "preview", collection: "candidates",
+			pages: []completionAcceptancePage{{rows: []string{row(first)}, total: 1}}, code: exitcode.Error, selected: 1},
+	} {
+		for _, format := range []string{"plain-time", "json"} {
+			t.Run(tc.name+"/"+format, func(t *testing.T) {
+				fixture, server := newCompletionAcceptanceServer(t, version, tc.pages, tc.behavior)
+				args := []string{"--config", writeTestConfigForVersion(t, server.URL, version), "--log-format", format,
+					"--tenant", "tenant-a", "--json", "update", "job", "--complete", "--type", "cleanup", "--workers", "1", "--set-vars", `{}`,
+					"--no-wait", "--backoff-max-retries", "1", "--backoff-timeout", "2s"}
+				if tc.name == "preview" {
+					args = append(args, "--dry-run")
+				} else {
+					args = append(args, "--auto-confirm")
+				}
+				encoded, err := json.Marshal(args)
+				require.NoError(t, err)
+				dir := t.TempDir()
+				attemptPath := filepath.Join(dir, "attempts.json")
+				env := map[string]string{"C8VOLT_BATCH_ARGS": string(encoded), "C8VOLT_BATCH_WRITE_ATTEMPTS": attemptPath}
+				// Use both a configured logger writer and the inherited stderr destination.
+				if format == "json" {
+					env["C8VOLT_BATCH_LOG_PATH"] = filepath.Join(dir, "diagnostics.log")
+				}
+				stdout, stderr, err := testx.RunCmdSubprocessSeparate(t, "TestBulkCompletionResultWriteFailureProcess", env)
+				diagnostics := stderr
+				if logPath := env["C8VOLT_BATCH_LOG_PATH"]; logPath != "" {
+					require.Empty(t, stderr)
+					logs, readErr := os.ReadFile(logPath)
+					require.NoError(t, readErr)
+					diagnostics = string(logs)
+				}
+				var exitErr *exec.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				attempt, readErr := os.ReadFile(attemptPath)
+				require.NoError(t, readErr)
+				envelope := decodeBulkCompletionEnvelope(t, string(attempt))
+				require.Equal(t, string(attempt[:17]), stdout)
+				payload := requireJSONObject(t, envelope["payload"])
+				require.Equal(t, tc.status, payload["status"])
+				if tc.class == "" {
+					require.Equal(t, "succeeded", envelope["outcome"])
+					require.NotContains(t, envelope, "class")
+				} else {
+					require.Equal(t, tc.class, envelope["class"])
+				}
+				rows := requireJSONItems(t, payload[tc.collection], tc.selected)
+				counts := requireJSONObject(t, payload["counts"])
+				require.Equal(t, float64(tc.selected), counts["selected"])
+				require.Equal(t, float64(tc.accepted), counts["accepted"])
+				fixture.mu.Lock()
+				defer fixture.mu.Unlock()
+				require.Equal(t, len(tc.pages), fixture.discovery)
+				if tc.name == "execution" {
+					requireCompletionAcceptancePartition(t, payload, []string{first, second, third})
+					require.Equal(t, float64(2), counts["unsatisfied"])
+					require.Equal(t, map[string]int{first: 1, second: 1, third: 1}, fixture.writes)
+				} else {
+					require.Equal(t, first, requireJSONObject(t, rows[0])["key"])
+					require.Empty(t, fixture.writes)
+					require.Empty(t, fixture.reads)
+				}
+				if exitErr.ExitCode() != tc.code {
+					t.Errorf("exit code = %d, want %d", exitErr.ExitCode(), tc.code)
+				}
+				require.Equal(t, [][2]string{{"ERROR", "job completion: could not write result"}}, bulkCompletionDiagnosticRecords(t, diagnostics, format))
+			})
+		}
+	}
+}
+
+// TestBulkCompletionResultWriteFailureProcess runs the complete command with a
+// failing selected-format writer and the ordinary command logger bootstrap.
+func TestBulkCompletionResultWriteFailureProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" || os.Getenv(testx.CmdSubprocessNameEnv) != t.Name() {
+		return
+	}
+	var args []string
+	require.NoError(t, json.Unmarshal([]byte(os.Getenv("C8VOLT_BATCH_ARGS")), &args))
+	attempts, err := os.Create(os.Getenv("C8VOLT_BATCH_WRITE_ATTEMPTS"))
+	require.NoError(t, err)
+	root := Root()
+	root.SetOut(jobCompletionPartialWriter{attempts: attempts})
+	if logPath := os.Getenv("C8VOLT_BATCH_LOG_PATH"); logPath != "" {
+		logs, err := os.Create(logPath)
+		require.NoError(t, err)
+		root.SetErr(logs)
+	}
+	cmd, err := executeCommandWithMigrationContext(root, args)
+	if err != nil {
+		handleBootstrapError(cmd, err)
+	}
+	os.Exit(0)
+}
+
+// jobCompletionPartialWriter records every attempted envelope so even an
+// unsuccessful retry is visible to the parent process.
+type jobCompletionPartialWriter struct{ attempts io.Writer }
+
+// Write emits only the prefix the simulated destination accepted before failing.
+func (w jobCompletionPartialWriter) Write(data []byte) (int, error) {
+	if _, err := w.attempts.Write(data); err != nil {
+		return 0, err
+	}
+	n, err := os.Stdout.Write(data[:min(17, len(data))])
+	if err != nil {
+		return n, err
+	}
+	return n, errors.New("POST https://writer-private.invalid/secret writer-body-only-secret")
 }
 
 // bulkCompletionDiagnosticRecords rejects plain writes masquerading as configured
@@ -275,13 +463,14 @@ func assertBulkCompletionHumanLogs(t *testing.T, stdout, stderr string) (string,
 // and verbose rows; logger format/level and destination cannot be bypassed.
 func TestBulkCompletionSummaryLogging(t *testing.T) {
 	for _, assignment := range []bool{false, true} {
-		t.Run(fmt.Sprint("assignment=", assignment), func(t *testing.T) { testBulkCompletionSummaryLogging(t, assignment) })
+		t.Run(fmt.Sprint("assignment=", assignment), func(t *testing.T) { testBulkCompletionSummaryLogging(t, assignment, false) })
 	}
+	t.Run("scoped", func(t *testing.T) { testBulkCompletionSummaryLogging(t, false, true) })
 }
 
 // testBulkCompletionSummaryLogging shares the full logger matrix for both payloads.
 // Empty canonical variables retain the existing listener payload restriction.
-func testBulkCompletionSummaryLogging(t *testing.T, assignment bool) {
+func testBulkCompletionSummaryLogging(t *testing.T, assignment, scoped bool) {
 	for _, format := range []string{"plain-time", "json"} {
 		for _, level := range []string{"info", "warn"} {
 			for _, flags := range [][]string{nil, {"--dry-run"}, {"--verbose"}, {"--quiet"}, {"--json"}, {"--quiet", "--json"}} {
@@ -296,6 +485,9 @@ func testBulkCompletionSummaryLogging(t *testing.T, assignment bool) {
 					args := []string{"--config", cfg, "--tenant", "tenant-a", "update", "job", "--complete", "--set-vars", `{}`, "--type", "cleanup", "--auto-confirm"}
 					if assignment {
 						args = append(args, "--set-bid", "ORDER-123")
+					}
+					if scoped {
+						args = append(args, "--pi-key", "2251799813711000,2251799813711002")
 					}
 					args = append(args, flags...)
 					destination := "configured"

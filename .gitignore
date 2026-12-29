@@ -95,6 +95,11 @@ api/camunda-docs/.git/
 /docs/.sass-cache/
 /docs/.bundle/
 
+# Generated documentation; authored pages in docs/cli stay tracked.
+/docs/index.md
+/docs/cli/c8volt*.md
+/docs/cli/command-tree.md
+
 # AI agent instruction/runtime surfaces
 !.github/copilot-instructions.md
 .github/agents/

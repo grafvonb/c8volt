@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 
 	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/resource"
@@ -24,11 +25,12 @@ var embedDeployCmd = &cobra.Command{
 	Use:   "deploy",
 	Short: "Deploy bundled BPMN fixtures",
 	Long: "Deploy bundled BPMN fixtures.\n\n" +
-		"Use `--all` for the configured Camunda version, or pass one or more `--file` values from `embed list`. " +
+		"Use `--all` for the configured Camunda version, or pass one or more `--file` names from `embed list`. " +
+		"Full embedded paths from `embed list --with-paths` also work. " +
 		"Add --run to start one process instance per deployed process definition. " +
 		"--all-tenants is not supported because deployment requires one destination tenant.",
 	Example: `  c8volt embed deploy --all
-  c8volt embed deploy --file processdefinitions/C810_SimpleUserTask.bpmn`,
+  c8volt embed deploy --file C810_SimpleUserTask.bpmn`,
 	Aliases: []string{"dep"},
 	Run: func(cmd *cobra.Command, args []string) {
 		cli, log, cfg, err := NewCli(cmd)
@@ -51,11 +53,15 @@ var embedDeployCmd = &cobra.Command{
 			ferrors.HandleAndExit(log, cfg.App.NoErrCodes, missingDependentFlagsf("either --all or at least one --file is required"))
 		default:
 			for _, f := range flagEmbedDeployFileNames {
-				if !slices.Contains(all, f) {
+				resolved := f
+				if !strings.ContainsAny(f, `/\`) {
+					resolved = "processdefinitions/" + f
+				}
+				if !slices.Contains(all, resolved) {
 					ferrors.HandleAndExit(log, cfg.App.NoErrCodes, invalidFlagValuef("embedded file %q not found, run command 'embed list' to see all available embedded files, no deployment done", f))
 				}
+				toDeploy = append(toDeploy, resolved)
 			}
-			toDeploy = append(toDeploy, flagEmbedDeployFileNames...)
 		}
 
 		var units []resource.DeploymentUnitData
@@ -104,7 +110,7 @@ func init() {
 	embedCmd.AddCommand(embedDeployCmd)
 	fs := embedDeployCmd.Flags()
 	fs.BoolVar(&flagNoWait, "no-wait", false, "return after deployment is accepted")
-	fs.StringSliceVarP(&flagEmbedDeployFileNames, "file", "f", nil, "embedded file(s) to deploy (repeatable)")
+	fs.StringSliceVarP(&flagEmbedDeployFileNames, "file", "f", nil, "embedded filename(s) from embed list or full embedded paths (repeatable)")
 	fs.BoolVar(&flagEmbedDeployAll, "all", false, "deploy all embedded files for the configured Camunda version")
 	embedDeployCmd.MarkFlagsMutuallyExclusive("file", "all")
 

@@ -201,10 +201,15 @@ func (s *Service) SearchJobsPages(ctx context.Context, query d.JobSearchQuery, v
 
 // SearchJobsPage normalizes raw continuation before defensively filtering tenant rows.
 // Unsupported or contradictory continuation fails explicitly instead of claiming exhaustion.
+// Scoped searches also require the wire total to distinguish zero from missing metadata.
 func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pageReq d.JobPageRequest, opts ...services.CallOption) (d.JobSearchPage, error) {
 	_ = services.ApplyCallOptions(opts)
 
-	filter, err := newJobSearchFilter(query, common.EffectiveTenant(s.cfg))
+	tenant := common.EffectiveTenant(s.cfg)
+	if scope := query.CompiledScope; scope != nil && scope.DiscoveryTenant != tenant {
+		return d.JobSearchPage{}, fmt.Errorf("%w: scoped job search tenant changed", d.ErrValidation)
+	}
+	filter, err := newJobSearchFilter(query, tenant)
 	if err != nil {
 		return d.JobSearchPage{}, err
 	}
@@ -234,6 +239,9 @@ func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pa
 	if err != nil {
 		return d.JobSearchPage{}, err
 	}
+	if query.CompiledScope != nil && !common.SearchPageTotalKnown(resp.Body) {
+		return d.JobSearchPage{}, fmt.Errorf("%w: incomplete job search: missing reported total", d.ErrMalformedResponse)
+	}
 	items := trimJobSearchPageResults(payload.Items, payload.Page, pageReq.From, pageSize)
 	nextFrom := int64(pageReq.From) + int64(len(items))
 	if payload.Page.TotalItems < 0 || (!toolx.Deref(payload.Page.HasMoreTotalItems, false) && nextFrom > payload.Page.TotalItems) || nextFrom > math.MaxInt32 {
@@ -250,7 +258,7 @@ func (s *Service) SearchJobsPage(ctx context.Context, query d.JobSearchQuery, pa
 		return d.JobSearchPage{}, fmt.Errorf("%w: incomplete job search: nonadvancing continuation", d.ErrMalformedResponse)
 	}
 	selected := fromJobSearchResults(items)
-	if tenant := common.EffectiveTenant(s.cfg); tenant != "" {
+	if tenant != "" {
 		scoped := make([]d.Job, 0, len(selected))
 		for _, item := range selected {
 			if item.TenantId == tenant {

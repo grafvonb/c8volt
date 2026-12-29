@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,8 @@ import (
 
 	d "github.com/grafvonb/c8volt/internal/domain"
 	"github.com/grafvonb/c8volt/internal/services"
+	"github.com/grafvonb/c8volt/internal/services/common"
+	"github.com/grafvonb/c8volt/internal/services/httpc"
 	"github.com/grafvonb/c8volt/testx/activitysink"
 	"github.com/grafvonb/c8volt/toolx/logging"
 	"github.com/grafvonb/c8volt/typex"
@@ -334,6 +337,81 @@ func TestCancelProcessInstancesPropagatesTerminalNoOpSuccess(t *testing.T) {
 	require.Equal(t, 2, total)
 	require.Equal(t, 2, oks)
 	require.Zero(t, noks)
+}
+
+// TestPurgeRootCancellationBulk keeps each root's evidence and fail-fast
+// behavior independent of sibling POST conflicts, even on a partial return.
+func TestPurgeRootCancellationBulk(t *testing.T) {
+	t.Parallel()
+	keys := typex.Keys{"candidate", "accepted", "candidate", "skipped", "blocked", "unstarted"}
+	roots := make(map[string]d.ProcessInstance)
+	for _, key := range keys {
+		roots[key] = d.ProcessInstance{Key: key}
+	}
+	candidate := common.MarkPurgeRootCancellationRequestFailure("candidate", httpc.WithHTTPStatus(d.ErrConflict, http.StatusConflict))
+	blocker := httpc.WithHTTPStatus(d.ErrConflict, http.StatusConflict) // A read failure, not a POST.
+	var calls []string
+	api := stubBulkProcessInstanceAPI{
+		cancel: func(_ context.Context, key string, _ ...services.CallOption) (d.CancelResponse, []d.ProcessInstance, error) {
+			calls = append(calls, key)
+			switch key {
+			case "candidate":
+				return d.CancelResponse{PostAttempted: true, StatusCode: http.StatusConflict}, nil, candidate
+			case "accepted":
+				return d.CancelResponse{PostAttempted: true, Ok: true, StatusCode: http.StatusAccepted}, nil, nil
+			case "skipped":
+				return d.CancelResponse{Ok: true, StatusCode: http.StatusOK}, nil, nil
+			case "blocked":
+				return d.CancelResponse{}, nil, blocker
+			}
+			return d.CancelResponse{}, nil, fmt.Errorf("unexpected cancellation of %s", key)
+		},
+	}
+	opts := []services.CallOption{services.WithNoWait(), func(cfg *services.CallCfg) {
+		cfg.PurgeCancellationRoots = roots
+		cfg.FailFast = true
+	}}
+	got, err := CancelPurgeRoots(t.Context(), api, slog.Default(), keys, 1, 5, opts...)
+	require.ErrorIs(t, err, blocker)
+	require.NotErrorIs(t, err, candidate)
+	require.Equal(t, []string{"candidate", "accepted", "skipped", "blocked"}, calls)
+	require.Len(t, got, 5)
+	require.Equal(t, keys.Unique(), typex.Keys{
+		got[0].RootKey, got[1].RootKey, got[2].RootKey, got[3].RootKey, got[4].RootKey,
+	})
+	require.True(t, got[0].OperationStarted)
+	require.True(t, got[0].PostAttempted)
+	require.Same(t, candidate, got[0].RequestError)
+	require.Equal(t, http.StatusConflict, got[0].RequestProvenance.StatusCode)
+	require.False(t, got[0].Reporter.Ok)
+	require.True(t, got[1].OperationStarted)
+	require.True(t, got[1].PostAttempted)
+	require.True(t, got[1].Reporter.Ok)
+	require.NoError(t, got[1].RequestError)
+	require.True(t, got[2].OperationStarted)
+	require.False(t, got[2].PostAttempted)
+	require.True(t, got[2].Reporter.Ok)
+	require.True(t, got[3].OperationStarted)
+	require.False(t, got[3].PostAttempted)
+	require.Same(t, blocker, got[3].RequestError)
+	require.Nil(t, got[3].RequestProvenance)
+	require.Equal(t, RootCancellationResult{RootKey: "unstarted"}, got[4])
+
+	calls = nil
+	reports, err := CancelProcessInstances(t.Context(), api, slog.Default(), keys, 1, 5, opts...)
+	require.ErrorIs(t, err, candidate, "the legacy runner must still fail fast on any request error")
+	require.Equal(t, []string{"candidate"}, calls)
+	require.Equal(t, []d.Reporter{{Key: "candidate", StatusCode: http.StatusConflict}, {}, {}, {}, {}}, reports)
+}
+
+// TestPurgeRootCancellationInterrupted preserves slots without inventing request evidence.
+func TestPurgeRootCancellationInterrupted(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	got, err := CancelPurgeRoots(ctx, stubBulkProcessInstanceAPI{}, slog.Default(), typex.Keys{"first", "second"}, 1, 2, services.WithNoWait())
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, []RootCancellationResult{{RootKey: "first"}, {RootKey: "second"}}, got)
 }
 
 // TestDeleteProcessInstancesEmitsCompletionFactsWithUnknownExpandedAffectedCount

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  id="ScopedJobDefinitions" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="__PROCESS_ID__" isExecutable="true">
+    <bpmn:extensionElements>
+      <zeebe:versionTag value="__VERSION_TAG__" />
+    </bpmn:extensionElements>
+    <bpmn:startEvent id="start">
+      <bpmn:outgoing>start_job</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="start_job" sourceRef="start" targetRef="job" />
+    <bpmn:serviceTask id="job">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="__JOB_TYPE__" retries="3" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>start_job</bpmn:incoming>
+      <bpmn:outgoing>job_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="job_end" sourceRef="job" targetRef="end" />
+    <bpmn:endEvent id="end">
+      <bpmn:incoming>job_end</bpmn:incoming>
+    </bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

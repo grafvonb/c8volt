@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -1353,10 +1354,20 @@ func TestCommandCapabilityForCommand_GetAndUpdateJobContract(t *testing.T) {
 	})
 	require.Contains(t, getCapability.Flags, FlagContract{
 		Name:        "pi-key",
+		Type:        "stringArray",
+		Repeated:    true,
+		Description: "process instance key to filter jobs (repeat or separate keys with commas)",
+	})
+	require.Contains(t, getCapability.Flags, FlagContract{
+		Name:        "bpmn-process-id",
+		Shorthand:   "b",
 		Type:        "string",
-		Required:    false,
-		Repeated:    false,
-		Description: "process instance key to filter in search mode",
+		Description: "BPMN process ID to filter jobs",
+	})
+	require.Contains(t, getCapability.Flags, FlagContract{
+		Name:        "pi-state",
+		Type:        "string",
+		Description: "process instance state: all, active, suspended (Camunda 8.10+), completed, canceled, terminated",
 	})
 	require.Contains(t, getCapability.Flags, FlagContract{
 		Name:        "element-instance-key",
@@ -1439,6 +1450,14 @@ func TestCommandCapabilityForCommand_GetAndUpdateJobContract(t *testing.T) {
 	require.Contains(t, updateCapability.AutomationNotes, "non-mutating dry-run previews")
 	require.Contains(t, updateCapability.OutputModes, OutputModeContract{Name: "json", Supported: true, MachinePreferred: true})
 	require.NotContains(t, updateCapability.OutputModes, OutputModeContract{Name: "keys-only", Supported: true})
+
+	for _, flag := range getCapability.Flags {
+		if registered := getJobCmd.Flags().Lookup(flag.Name); registered != nil {
+			if _, scoped := registered.Annotations[jobProcessScopeFlag]; scoped {
+				require.Contains(t, updateCapability.Flags, flag)
+			}
+		}
+	}
 
 	require.Contains(t, updateCapability.Flags, FlagContract{
 		Name:        "key",
@@ -1904,6 +1923,8 @@ func TestCommandCapabilityForCommand_OpsPurgeOrphanProcessInstancesContract(t *t
 }
 
 // TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract verifies discovery metadata for the all-process-definitions purge command.
+// TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract checks the
+// purge's local controls and output surface without requiring force for ordinary runs.
 func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *testing.T) {
 	root := Root()
 	resetCommandTreeFlags(root)
@@ -1918,6 +1939,7 @@ func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *te
 	require.Equal(t, AutomationSupportFull, capability.AutomationSupport)
 	require.Contains(t, capability.AutomationNotes, "implicitly confirmed all-process-definitions purges")
 	require.Contains(t, capability.Aliases, "all-pds")
+	require.Contains(t, capability.Aliases, "apd")
 	require.NotContains(t, capability.Aliases, "purge-definitions")
 	require.NotContains(t, capability.Aliases, "delete-all")
 	require.Contains(t, capability.OutputModes, OutputModeContract{
@@ -2010,6 +2032,14 @@ func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *te
 		Description: "force cancellation of affected unfinished process instances before deleting process definitions",
 	})
 	require.Contains(t, capability.Flags, FlagContract{
+		Name:        "skip-listeners",
+		Type:        "bool",
+		Description: "complete CANCELING task listeners in the approved cancellation scope (requires --force)",
+	})
+	require.Nil(t, opsPurgeAllProcessDefinitionsCmd.InheritedFlags().Lookup("skip-listeners"))
+	require.NotContains(t, capability.OutputModes, OutputModeContract{Name: "keys-only", Supported: true})
+	require.NotContains(t, capability.OutputModes, OutputModeContract{Name: "keys-only", Supported: true, MachinePreferred: true})
+	require.Contains(t, capability.Flags, FlagContract{
 		Name:        "no-wait",
 		Type:        "bool",
 		Required:    false,
@@ -2046,6 +2076,11 @@ func TestCommandCapabilityForCommand_OpsPurgeAllProcessDefinitionsContract(t *te
 	require.Contains(t, paths, "ops purge all-process-definitions")
 	require.NotContains(t, paths, "ops purge purge-definitions")
 	require.NotContains(t, paths, "ops purge delete-all")
+	for _, other := range flattenCommandCapabilities(doc.Commands) {
+		if other.Path != capability.Path {
+			require.False(t, hasFlagContractNamed(other.Flags, "skip-listeners"), other.Path)
+		}
+	}
 }
 
 // TestCommandCapabilityForCommand_OpsPurgeProcessInstancesWithIncidentsContract verifies discovery metadata for the incident purge command.
@@ -2850,13 +2885,14 @@ func TestCapabilityDocumentVersionCheck(t *testing.T) {
 func TestCommandContractFlagIntentSurface(t *testing.T) {
 	for _, tc := range flagIntentSurface {
 		for old, canonical := range tc.names {
+			usages := tc.cmd.Flags().FlagUsages()
 			require.NotNil(t, tc.cmd.Flags().Lookup(canonical), tc.cmd.CommandPath())
-			require.Contains(t, tc.cmd.Flags().FlagUsages(), "--"+canonical+" ")
+			require.Regexp(t, `(?:^|\s)--`+regexp.QuoteMeta(canonical)+`(?:\s|\[)`, usages)
 			if tc.cmd == updateJobCmd && (old == "retries" || old == "timeout") {
 				continue
 			}
 			require.Nil(t, tc.cmd.Flags().Lookup(old), tc.cmd.CommandPath())
-			require.NotContains(t, tc.cmd.Flags().FlagUsages(), "--"+old+" ")
+			require.NotRegexp(t, `(?:^|\s)--`+regexp.QuoteMeta(old)+`(?:\s|\[)`, usages)
 			require.Equal(t, "--"+canonical, flagMigrationsForCommand(tc.cmd)[old].Replacement)
 		}
 	}

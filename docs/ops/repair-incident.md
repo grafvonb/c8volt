@@ -26,6 +26,23 @@ Requested variables are applied once per process-instance scope. Repair sets rel
 
 By default, wait until selected incidents are no longer active. Failed variable updates block their dependent resolutions.
 
+### Basic command flow
+
+The boxes show the closest standalone CLI commands. The ops command coordinates
+these steps through services; it does not run the commands as subprocesses.
+
+```mermaid
+flowchart TB
+    A["get incident<br/>Select incidents and identify related jobs"] --> B["Preview and confirm the incident scope"]
+    B --> C["update process-instance<br/>Apply requested variables once per instance, if any"]
+    C -- "Variable update failed" --> X["Leave dependent incidents unresolved"]
+    C -- "Succeeded or not requested" --> D["update job<br/>Restore retries for related jobs, default 1"]
+    D --> E["resolve incident<br/>Resolve selected active incidents"]
+    E --> F["get incident<br/>Wait until selected incidents are no longer active"]
+```
+
+Incidents without a related job proceed to resolution without a job update.
+
 See the [shared ops controls](/ops/#shared-controls) for discovery, confirmation, tenant scope, and reports.
 
 [Command reference](/cli/c8volt_ops_repair_incident) · [get incident](/cli/c8volt_get_incident) · [update process-instance](/cli/c8volt_update_process-instance) · [update job](/cli/c8volt_update_job) · [resolve incident](/cli/c8volt_resolve_incident)

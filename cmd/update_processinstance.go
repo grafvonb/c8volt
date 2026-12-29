@@ -29,7 +29,12 @@ until requested values are visible. Unchanged plans need no writes.
 Alternatively, --set-bid assigns the first native business ID to an active root
 instance with uniqueness disabled (only c8.10+). Use explicit keys; assignment
 cannot be combined with variable updates, and reassignment conflicts.
-Use --dry-run to review the plan.`,
+Use --dry-run to review the plan.
+
+Variable-update failures retain partial results and the original exit status.
+JSON returns one failed result, including with --no-wait. Other formats report a
+compact error with outcome counts; --verbose lists safe per-instance facts.
+An accepted write whose confirmation fails remains accepted, not confirmed.`,
 	Example: `  c8volt update process-instance --key <process-instance-key> --set-vars '{"customerTier":"gold"}' --dry-run
   c8volt update process-instance --key <process-instance-key> --set-vars-file vars.json
   c8volt update process-instance --bid ORDER-123 --set-vars '{"approved":true}' --dry-run`,
@@ -82,19 +87,19 @@ Use --dry-run to review the plan.`,
 		preview := prepared.preview
 		if flagDryRun {
 			if err := renderUpdateProcessInstanceVariablePreview(cmd, preview); err != nil {
-				handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render update dry-run result: %w", err))
+				finishMutationResult(cmd, log, cfg.App.NoErrCodes, nil, err, "update process-instance variables", "")
 			}
 			return
 		}
 		if !preview.HasPlannedChanges() {
 			if err := renderUpdateProcessInstanceVariablePlan(cmd, preview); err != nil {
-				handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render update plan: %w", err))
+				finishMutationResult(cmd, log, cfg.App.NoErrCodes, nil, err, "update process-instance variables", "")
 			}
 			return
 		}
 		if !shouldImplicitlyConfirm(cmd) {
 			if err := renderUpdateProcessInstanceVariablePlan(cmd, preview); err != nil {
-				handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render update plan: %w", err))
+				finishMutationResult(cmd, log, cfg.App.NoErrCodes, nil, err, "update process-instance variables", "")
 			}
 			requestedUpdates := preview.VariableAddCount + preview.VariableChangeCount
 			prompt := fmt.Sprintf("You are about to update %d requested variable value(s) on %d process instance(s). Do you want to proceed?", requestedUpdates, preview.UpdateCount)
@@ -103,18 +108,13 @@ Use --dry-run to review the plan.`,
 			}
 		}
 		results, executeErr := cli.ExecuteProcessInstanceVariableUpdates(cmd.Context(), prepared.plan, flagWorkers, collectExplicitPIAdminInputOptions()...)
+		var renderErr error
 		if executeErr != nil {
-			if len(results.Items) > 0 {
-				if err := renderUpdateProcessInstanceVariableFailure(cmd, results, executeErr); err != nil {
-					handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render partial update result: %w", err))
-				}
-				exitAfterRenderedResult(cfg.App.NoErrCodes, executeErr)
-			}
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("update process-instance variables: %w", executeErr))
+			renderErr = renderUpdateProcessInstanceVariableFailure(cmd, results, executeErr)
+		} else {
+			renderErr = renderUpdateProcessInstanceVariableResults(cmd, results)
 		}
-		if err := renderUpdateProcessInstanceVariableResults(cmd, results); err != nil {
-			handleCommandError(cmd, log, cfg.App.NoErrCodes, fmt.Errorf("render update result: %w", err))
-		}
+		finishMutationResult(cmd, log, cfg.App.NoErrCodes, executeErr, renderErr, "update process-instance variables", formatProcessInstanceVariableFailure(results, executeErr))
 	},
 }
 

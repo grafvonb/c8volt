@@ -34,22 +34,27 @@ var updateJobCmd = &cobra.Command{
 	Short: "Update a job or complete selected jobs",
 	Long: `Update job retries or timeout, or submit worker outcomes.
 
-Use --set-retries for retries and --set-timeout for the job timeout.
-Timeout updates require an activated job. Inherited --timeout controls HTTP
-requests only. Use --complete to complete a job, --fail with --set-retries to
-fail it, or --throw-bpmn-error with --set-error-code to report a BPMN error.
-Add --set-error-message for context.
+Use --set-retries to change retries. --set-timeout requires an activated job.
+Inherited --timeout controls HTTP requests only. Use --complete, --fail with
+--set-retries, or --throw-bpmn-error with --set-error-code. Add
+--set-error-message for context.
 
-Completion accepts explicit keys or search filters. --retries is an exact
-completion filter, including zero; it never writes retries. The selection is
-frozen before confirmation. Completing a listener acknowledges its work without
-executing its business logic. Other actions require one key.
+Completion accepts job keys or filters. Job and process filters combine with
+AND. --state selects jobs and --pi-state selects instances. Scoped job type,
+worker and element ID filters match literally. --retries matches job retries,
+including zero. Other actions require one key.
 
-Use --dry-run to review the plan. Retry updates are verified; timeout updates
-and worker outcomes return after acceptance. JSON retains partial failures.`,
+Inspection and update discover jobs independently. Job selection and process
+membership for an update are frozen before confirmation. Update then rechecks
+each selected job. Empty scopes require no confirmation. Incomplete discovery
+prevents completion. Completing a task listener skips its handler.
+
+Preview with --dry-run. Retry updates are verified. Timeout updates and worker
+outcomes return after acceptance. JSON retains partial failures.`,
 	Example: `  c8volt update job --key <job-key> --set-retries 3 --dry-run
   c8volt update job --key <job-key> --set-retries 3
-  c8volt update job --key <job-key> --complete --set-vars '{"approved":true}'`,
+  c8volt update job --key <job-key> --complete --set-vars '{"approved":true}'
+  c8volt update job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING --complete --dry-run`,
 	Args: validateUpdateJobArgs,
 	Run: func(cmd *cobra.Command, args []string) {
 		request, batchRequest, err := parseUpdateJobCommandRequest(cmd, args...)
@@ -152,7 +157,7 @@ func init() {
 
 	fs.StringP("state", "s", "", "job state selector for --complete; case-insensitive")
 	fs.String("type", "", "job type selector for --complete")
-	fs.String("pi-key", "", "process instance key selector for --complete")
+	registerJobProcessScopeFlags(updateJobCmd)
 	fs.String("element-instance-key", "", "element instance key selector for --complete")
 	fs.String("element-id", "", "BPMN element ID selector for --complete")
 	fs.String("worker", "", "worker name selector for --complete")

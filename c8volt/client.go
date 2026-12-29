@@ -102,6 +102,7 @@ func New(opts ...Option) (API, error) {
 	if err != nil {
 		return nil, err
 	}
+	jAPI = jsvc.NewWithProcessScope(jAPI, pdAPI, piAPI, incAPI, c.cfg)
 	eAPI, err := esvc.New(c.cfg, c.http, c.log)
 	if err != nil {
 		return nil, err

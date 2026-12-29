@@ -273,13 +273,13 @@ func TestOpsPurgeAllProcessDefinitionsProgressWarningDoesNotResetClock(t *testin
 	now = now.Add(6 * time.Second)
 	progress.Report(ops.ProgressEvent{Kind: ops.ProgressEventKindCompletion, Completion: &ops.CompletionProgress{Phase: opsPurgeAllProcessDefinitionsCancelPhase, Identity: "root-2", Disposition: ops.CompletionDispositionConfirmed}})
 
-	require.Contains(t, stderr.String(), "cancelling process-instance root trees, 2/3 process-instance tree(s), 1 failed")
+	require.Contains(t, stderr.String(), "cancelling process-instance root trees, 2/3 process-instance tree(s), cancellation outcomes awaiting resolution: 1")
 	require.NotContains(t, stderr.String(), "root-1 failed")
 }
 
-// TestOpsPurgeAllProcessDefinitionsProgressCloseFlushesDirtyStagesOnce verifies
-// activated default progress retains one historical record across mutation stages.
-func TestOpsPurgeAllProcessDefinitionsProgressCloseFlushesDirtyStagesOnce(t *testing.T) {
+// TestOpsPurgeAllProcessDefinitionsProgressCloseOmitsHistoricalStages verifies
+// resolved result output owns completion instead of repeating request-stage facts.
+func TestOpsPurgeAllProcessDefinitionsProgressCloseOmitsHistoricalStages(t *testing.T) {
 	now := time.Date(2026, time.September, 4, 12, 55, 0, 0, time.UTC)
 	progress, sink, stderr := newOpsPurgeAllProcessDefinitionsProgressTestWithClock(t, ops.ProgressModeHuman, func() time.Time { return now })
 	totalRoots := 2
@@ -301,15 +301,14 @@ func TestOpsPurgeAllProcessDefinitionsProgressCloseFlushesDirtyStagesOnce(t *tes
 
 	require.Equal(t, strings.Join([]string{
 		"cancelling process-instance root trees, 1/2 process-instance tree(s)",
-		"stage progress: cancelling process-instance root trees, 2/2 process-instance tree(s); deleting process-instance histories, 1/2 process-instance tree(s); deleting process definitions, 1/3 process definition(s)",
 		"",
 	}, "\n"), stderr.String())
 	require.Equal(t, 1, sink.Stopped())
 }
 
-// TestOpsPurgeAllProcessDefinitionsProgressCloseKeepsSingleStageFormat
-// verifies a one-stage close flush retains the ordinary aggregate wording.
-func TestOpsPurgeAllProcessDefinitionsProgressCloseKeepsSingleStageFormat(t *testing.T) {
+// TestOpsPurgeAllProcessDefinitionsProgressCloseOmitsSingleStageRecap
+// verifies close does not repeat the last paced milestone.
+func TestOpsPurgeAllProcessDefinitionsProgressCloseOmitsSingleStageRecap(t *testing.T) {
 	now := time.Date(2026, time.September, 4, 12, 58, 0, 0, time.UTC)
 	progress, _, stderr := newOpsPurgeAllProcessDefinitionsProgressTestWithClock(t, ops.ProgressModeHuman, func() time.Time { return now })
 	totalDefinitions := 3
@@ -324,7 +323,6 @@ func TestOpsPurgeAllProcessDefinitionsProgressCloseKeepsSingleStageFormat(t *tes
 
 	require.Equal(t, strings.Join([]string{
 		"deleting process definitions, 1/3 process definition(s)",
-		"deleting process definitions, 2/3 process definition(s)",
 		"",
 	}, "\n"), stderr.String())
 }

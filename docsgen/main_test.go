@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/grafvonb/c8volt/cmd"
+	"github.com/spf13/cobra"
 	"github.com/spf13/cobra/doc"
 )
 
@@ -74,6 +75,8 @@ func TestRewriteDocsIndexLinks(t *testing.T) {
 		`CLI: [reference](./docs/cli/index.md)`,
 		`CLI page: [get process-instance](docs/cli/c8volt_get_process-instance.md)`,
 		`CLI page with dot: [get element](./docs/cli/c8volt_get_element.md)`,
+		`Hosted CLI page: [get job](https://c8volt.info/cli/c8volt_get_job)`,
+		`Hosted command tree: [tree](https://c8volt.info/cli/command-tree/)`,
 		`Ops index: [playbooks](docs/ops/index.md)`,
 		`Ops page: [Execute Smoke Test](docs/ops/execute-smoke-test.md)`,
 		`Ops page with dot: [Execute Retention Policy](./docs/ops/execute-retention-policy.md)`,
@@ -91,6 +94,8 @@ func TestRewriteDocsIndexLinks(t *testing.T) {
 		`CLI: [reference](./cli/)`,
 		`CLI page: [get process-instance](./cli/c8volt_get_process-instance)`,
 		`CLI page with dot: [get element](./cli/c8volt_get_element)`,
+		`Hosted CLI page: [get job](./cli/c8volt_get_job)`,
+		`Hosted command tree: [tree](./cli/command-tree/)`,
 		`Ops index: [playbooks](./ops/)`,
 		`Ops page: [Execute Smoke Test](./ops/execute-smoke-test/)`,
 		`Ops page with dot: [Execute Retention Policy](./ops/execute-retention-policy/)`,
@@ -198,6 +203,36 @@ func TestDocsReferenceLinkNameUsesStableSitePaths(t *testing.T) {
 		if got := docsReferenceLinkName(tt.name); got != tt.want {
 			t.Fatalf("expected link for %s to be %q, got %q", tt.name, tt.want, got)
 		}
+	}
+}
+
+func TestRemoveStaleCLIReferencePagesPreservesCurrentAndAuthoredPages(t *testing.T) {
+	out := t.TempDir()
+	root := &cobra.Command{Use: "c8volt"}
+	root.AddCommand(&cobra.Command{Use: "get", Run: func(*cobra.Command, []string) {}})
+
+	for _, name := range []string{
+		"c8volt.md",
+		"c8volt_get.md",
+		"c8volt_removed.md",
+		"index.md",
+		"runtime-elements.md",
+	} {
+		if err := os.WriteFile(filepath.Join(out, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := removeStaleCLIReferencePages(root, out); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"c8volt.md", "c8volt_get.md", "index.md", "runtime-elements.md"} {
+		if _, err := os.Stat(filepath.Join(out, name)); err != nil {
+			t.Errorf("expected %s to remain: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(out, "c8volt_removed.md")); !os.IsNotExist(err) {
+		t.Errorf("expected stale command page to be removed, got %v", err)
 	}
 }
 
@@ -533,6 +568,7 @@ func readGeneratedDocForTest(t *testing.T, out string, name string) string {
 // TestFlagIntentGeneratedReference keeps every renamed consumer and the action/code
 // split aligned with the generated reference, without mistaking retained controls for aliases.
 func TestFlagIntentGeneratedReference(t *testing.T) {
+	out := generateReferenceForTest(t)
 	for file, mappings := range map[string]map[string]string{
 		"update_element":              {"vars": "set-vars", "vars-file": "set-vars-file"},
 		"update_process-instance":     {"vars": "set-vars", "vars-file": "set-vars-file"},
@@ -545,16 +581,12 @@ func TestFlagIntentGeneratedReference(t *testing.T) {
 		"embed_list":                  {"details": "with-paths"},
 		"get_incident":                {"with-no-error-message": "no-error-message"},
 	} {
-		data, err := os.ReadFile(filepath.Join("..", "docs", "cli", "c8volt_"+file+".md"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
+		text := readGeneratedDocForTest(t, out, "c8volt_"+file+".md")
 		for old, canonical := range mappings {
-			if !strings.Contains(text, "--"+canonical+" ") {
+			if !strings.Contains(text, "--"+canonical+" ") && !strings.Contains(text, "--"+canonical+"[") {
 				t.Errorf("%s missing --%s", file, canonical)
 			}
-			if strings.Contains(text, "--"+old+" ") {
+			if strings.Contains(text, "--"+old+" ") || strings.Contains(text, "--"+old+"[") {
 				t.Errorf("%s retains --%s", file, old)
 			}
 		}

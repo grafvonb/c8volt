@@ -4,13 +4,30 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/grafvonb/c8volt/c8volt/ferrors"
 	"github.com/grafvonb/c8volt/c8volt/job"
+	"github.com/grafvonb/c8volt/c8volt/process"
+	"github.com/grafvonb/c8volt/toolx"
 )
+
+// getJobSearchFailureMessage reports safe capability feedback or an established bounded reason.
+func getJobSearchFailureMessage(operation string, request job.SearchRequest, version toolx.CamundaVersion, err error) string {
+	reason := boundedCommandFailureReason(err)
+	if scope := request.ProcessScope; scope != nil && scope.Search != nil && version != toolx.V810 && errors.Is(err, ferrors.ErrUnsupported) {
+		switch filter := scope.Search.Filter; {
+		case filter.BusinessId != nil:
+			reason = "--bid requires Camunda 8.10"
+		case filter.State == process.StateSuspended:
+			reason = "--pi-state suspended requires Camunda 8.10"
+		}
+	}
+	return operation + ": " + reason
+}
 
 // jobWorkerOutcomeLabel supplies stable action wording without backend text.
 func jobWorkerOutcomeLabel(mode job.WorkerOutcomeMode) string {
