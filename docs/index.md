@@ -71,31 +71,24 @@ c8volt run process-instance --bpmn-process-id order --set-vars '{"customerId":"1
 c8volt expect process-instance --key <process-instance-key> --state completed
 ```
 
-[Inspect process instances](./cli/c8volt_get_process-instance), then preview [variable updates](./cli/c8volt_update_process-instance), [job retries](./cli/c8volt_update_job), or [incident resolution](./cli/c8volt_resolve_incident):
+[Inspect process instances](./cli/c8volt_get_process-instance), then preview [variable updates](./cli/c8volt_update_process-instance) or [incident resolution](./cli/c8volt_resolve_incident):
 
 ```bash
 c8volt get process-instance --key <process-instance-key> --with-elements --with-listeners
 c8volt update process-instance --key <process-instance-key> --set-vars '{"approved":true}' --dry-run
-c8volt update job --key <job-key> --set-retries 3 --dry-run
 c8volt resolve incident --key <incident-key> --dry-run
 ```
 
-Inspect jobs by key or process scope with [`get job`](./cli/c8volt_get_job) and preview completion with [`update job --complete`](./cli/c8volt_update_job):
+[Inspect or search jobs](./cli/c8volt_get_job), then [update them](./cli/c8volt_update_job):
 
 ```bash
+c8volt get job --state failed --limit 10
+c8volt update job --key <job-key> --set-retries 3 --dry-run
 c8volt get job -b order --pi-state active --limit 10
 c8volt update job -b order --pi-state active --complete --dry-run
 ```
 
-Job and process filters combine with AND. `--state` selects job state; `--pi-state` selects instance state. Use `--pi-key` for explicit owning instances instead of process search filters such as `-b`, `--pd-key`, `--pi-state`, or variables. `--pd-version` and `--pd-version-tag` require `-b`. Scoped job type, worker and element ID filters match literally, including surrounding whitespace. `--limit` caps matching jobs, and `--total` counts them across pages. Complete empty discovery returns an empty result; incomplete discovery fails.
-
-Inspection and update discover jobs independently, so the matching set can change. An update freezes process membership and selected job keys before confirmation, then rechecks each job before completion.
-
-For cancellation listeners, narrow the selection before completion. An active instance can own a `CANCELING` listener; completing it manually skips its handler:
-
-```bash
-c8volt update job -b order --pi-state active --kind TASK_LISTENER --listener-event-type CANCELING --complete --dry-run
-```
+`get job` can inspect one job or combine job and process filters. `update job` can change retries or timeout, complete selected jobs, fail a job, or report a BPMN error. See the command reference for selection rules and listener-specific cautions.
 
 [Inspect native user tasks](./cli/c8volt_get_user-task) and [assign or complete them](./cli/c8volt_update_user-task):
 
