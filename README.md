@@ -16,9 +16,27 @@
 [Documentation](https://c8volt.info) · [Releases](https://github.com/grafvonb/c8volt/releases)
 <!-- docs-index-exclude-end -->
 
+## c8volt in Action
+
+The fast-start recording shows everyday operations on Camunda 8.10: verify the connection, inspect and deploy bundled BPMN, start process instances, inspect their execution trees, and clean up. It demonstrates the standard commands behind the ops playbooks.
+
+<img src="./docs/assets/screencasts/fast-start.gif" alt="c8volt fast start screencast" />
+
 ## Done is done
 
 Camunda accepting a request is often one step in an operational workflow. c8volt handles the discovery, traversal, retries, and confirmation needed to finish that workflow.
+
+For a finished process family, deletion illustrates the default contract:
+
+```mermaid
+flowchart TB
+    A["delete process-instance<br/>Discover and approve the affected family"] --> B["Delete history, children first"]
+    B --> C["Wait until deleted instances are absent"]
+    C -- "Observed" --> D["Confirmed success"]
+    C -- "Error or timeout" --> E["Report failure and available outcomes"]
+```
+
+Unfinished instances require `--force` for prerequisite cancellation. `--no-wait` returns after deletion is accepted instead of waiting to observe disappearance; required cancellation checks still run.
 
 | Operation | What c8volt confirms by default |
 | --- | --- |
@@ -46,12 +64,6 @@ Starting an instance confirms creation; use `expect process-instance --state com
 | **Consistent flag intent** | Select with properties, write with `--set-*`, and request additional detail with `--with-*`. Renamed flags have no legacy aliases. |
 
 Post-creation business-ID assignment requires an active root without an ID and uniqueness disabled. Suspension retains runtime state; it does not stop running worker code or undo external effects.
-
-## c8volt in Action
-
-The fast-start recording shows everyday operations on Camunda 8.10: verify the connection, inspect and deploy bundled BPMN, start process instances, inspect their execution trees, and clean up. It demonstrates the standard commands behind the ops playbooks.
-
-<img src="./docs/assets/screencasts/fast-start.gif" alt="c8volt fast start screencast" />
 
 ## Standard commands for everyday operations
 
