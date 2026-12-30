@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Notices
 
-`c8volt` is copyright (C) 2026-2027 Adam Bogdan Boczek.
+`c8volt` is copyright (C) 2027 Adam Bogdan Boczek.
 
 Unless a file says otherwise, `c8volt` is licensed under
 `GPL-3.0-or-later`. See [LICENSE](./LICENSE) and [COPYRIGHT](./COPYRIGHT).

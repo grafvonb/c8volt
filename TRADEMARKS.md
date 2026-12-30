@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Trademark Policy
 
-Copyright (C) 2026-2027 Adam Bogdan Boczek.
+Copyright (C) 2027 Adam Bogdan Boczek.
 
 `c8volt` is a trademark of Adam Bogdan Boczek.
 
