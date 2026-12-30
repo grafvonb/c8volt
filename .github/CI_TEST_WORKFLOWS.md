@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # GitHub Actions Workflows: Testing
 
-See the [Overview](README.md) for all four workflows.
+See the [Overview](WORKFLOWS_OVERVIEW.md) for all four workflows.
 
 The [Build and Test workflow](workflows/go.yml) always runs `make build`
 before choosing a test suite. Its choice depends on the GitHub event and, for a

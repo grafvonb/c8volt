@@ -51,7 +51,7 @@ or security behavior, update the related docs in the same pull request.
 
 ## Tests and Coverage
 
-See [GitHub Actions Workflows: Overview](./.github/README.md) for all CI and
+See [GitHub Actions Workflows: Overview](./.github/WORKFLOWS_OVERVIEW.md) for all CI and
 publishing paths, and [Testing](./.github/CI_TEST_WORKFLOWS.md) for the
 core and full test suites.
 
