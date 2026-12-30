@@ -273,4 +273,4 @@ Use `--verbose` for safe per-resource facts and `--debug` for redacted HTTP diag
 - [Contributing](./CONTRIBUTING.md), [security](./SECURITY.md), and [trademarks](./TRADEMARKS.md)
 - [License](./LICENSE), [copyright](./COPYRIGHT), and [notices](./NOTICE.md)
 
-(c) 2026 Adam Bogdan Boczek · [boczek.info](https://boczek.info)
+(c) 2026-2027 Adam Bogdan Boczek · [boczek.info](https://boczek.info)
